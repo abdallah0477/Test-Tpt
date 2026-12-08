@@ -1,7 +1,7 @@
 """Stored and boundary models shared by the backend and the Runner (AD-3).
 
-Phase 1 models plus the version envelope (AD-5). Phase 2 content models
-(TestPlan, TestCode, Repair, RunResult) are added in Phase 2.
+Phase 1 models plus the version envelope (AD-5), and the Phase 2 content models
+as they are built: TestPlanContent (Story 5.1). TestCode, Repair and RunResult follow.
 """
 
 from datetime import UTC, datetime
@@ -276,6 +276,149 @@ class VersionEnvelope(Model):
     content: dict[str, Any]
 
 
+# ---------------------------------------------------------------- test plans (AD-12, Story 5.1)
+
+
+class StepAction(StrEnum):
+    """Each action maps to one Playwright call when code is rendered (Epic 6)."""
+
+    goto = "goto"
+    click = "click"
+    fill = "fill"
+    select = "select"
+    check = "check"
+    uncheck = "uncheck"
+    press = "press"
+    hover = "hover"
+
+
+class CheckKind(StrEnum):
+    """Each check maps to one Playwright assertion when code is rendered (Epic 6)."""
+
+    visible = "visible"
+    hidden = "hidden"
+    enabled = "enabled"
+    disabled = "disabled"
+    checked = "checked"
+    unchecked = "unchecked"
+    text_contains = "text_contains"
+    value_equals = "value_equals"
+    attribute_equals = "attribute_equals"
+    url_contains = "url_contains"
+
+
+class Basis(StrEnum):
+    """Where an expected result or precondition comes from. Set by code, never by the model."""
+
+    observed = "observed"  # the Inspection already shows it to be true
+    tester_confirmed = "tester_confirmed"  # the tester confirmed it (Stories 5.2, 5.3)
+    assumption = "assumption"  # nobody has shown it yet; blocks G1 (Story 5.4)
+
+
+VALUE_ACTIONS = (StepAction.goto, StepAction.fill, StepAction.select, StepAction.press)
+UNTARGETED_CHECKS = (CheckKind.visible, CheckKind.hidden, CheckKind.text_contains, CheckKind.url_contains)
+VALUE_CHECKS = (CheckKind.text_contains, CheckKind.value_equals, CheckKind.attribute_equals, CheckKind.url_contains)
+
+
+class TestStep(Model):
+    """One action. `goto` has no target and its value is the URL; every other action targets a Finding."""
+
+    __test__ = False  # not a pytest class
+
+    action: StepAction
+    target: FindingRef | None = None
+    value: str | None = Field(default=None, description="Text to fill, option to select, key to press, or URL")
+
+    @model_validator(mode="after")
+    def _shape(self) -> "TestStep":
+        if self.action is StepAction.goto:
+            if self.target is not None:
+                raise ValueError("goto has no target")
+        elif self.target is None:
+            raise ValueError(f"{self.action} needs a target Finding")
+        if self.action in VALUE_ACTIONS and self.value is None:
+            raise ValueError(f"{self.action} needs a value")
+        return self
+
+
+class _Check(Model):
+    """A check on a Finding (`target`) or, without a target, on something described in words."""
+
+    target: FindingRef | None = None
+    description: str | None = Field(default=None, description="What is checked, e.g. 'error message'")
+    check: CheckKind | None = None
+    attribute: str | None = Field(default=None, description="Attribute name for attribute_equals")
+    value: str | None = None
+    basis: Basis = Basis.assumption
+
+    @model_validator(mode="after")
+    def _shape(self) -> "_Check":
+        if self.check is None:
+            if self.target is not None:
+                raise ValueError("a target needs a check")
+        else:
+            if self.check is CheckKind.url_contains and self.target is not None:
+                raise ValueError("url_contains has no target")
+            if self.target is None and self.check not in UNTARGETED_CHECKS:
+                raise ValueError(f"{self.check} needs a target Finding")
+            if self.check in VALUE_CHECKS and self.value is None:
+                raise ValueError(f"{self.check} needs a value")
+            if (self.check is CheckKind.attribute_equals) != bool(self.attribute):
+                raise ValueError("attribute is set exactly for attribute_equals")
+        if self.target is None and self.check is not CheckKind.url_contains and not (self.description or "").strip():
+            raise ValueError("a check without a target needs a description")
+        return self
+
+
+class Precondition(_Check):
+    """What must hold before step 1. Without a check it is free text, so it can only be an assumption."""
+
+
+class ExpectedResult(_Check):
+    """What must hold after the steps. A check is required."""
+
+    @model_validator(mode="after")
+    def _needs_check(self) -> "ExpectedResult":
+        if self.check is None:
+            raise ValueError("an expected result needs a check")
+        return self
+
+
+class TestCase(Model):
+    """One test case. No status field: review is editing + G1, and run results live in runs/ (Epic 7)."""
+
+    __test__ = False  # not a pytest class
+
+    tc_id: str = Field(pattern=r"^tc_\d+$", description="Unique within the plan, assigned by code: tc_1, tc_2, ...")
+    title: str = Field(min_length=1)
+    purpose: str = ""
+    preconditions: list[Precondition] = Field(default_factory=list)
+    steps: list[TestStep] = Field(min_length=1)
+    expected: list[ExpectedResult] = Field(min_length=1)
+
+
+class TestPlanContent(Model):
+    """`content` of a test_plan version (AD-12). Every FindingRef points into `inspection_id`."""
+
+    __test__ = False  # not a pytest class
+
+    inspection_id: str
+    goal: str | None = None
+    cases: list[TestCase] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "TestPlanContent":
+        ids = [c.tc_id for c in self.cases]
+        if len(ids) != len(set(ids)):
+            raise ValueError("tc_id values must be unique")
+        for case in self.cases:
+            targets = [s.target for s in case.steps] + [x.target for x in [*case.preconditions, *case.expected]]
+            for ref in targets:
+                if ref is not None and ref.inspection_id != self.inspection_id:
+                    raise ValueError(f"{case.tc_id} cites {ref.finding_id} of another Inspection")
+        return self
+
+
 # ---------------------------------------------------------------- model usage & assistant
 
 
@@ -333,7 +476,7 @@ class AssistantResponse(Model):
     inspection_id: str | None = None
     feature: str
     created_at: UtcDatetime = Field(default_factory=utc_now)
-    mode: Literal["summary", "clarification", "suggestions"] = "summary"
+    mode: Literal["summary", "clarification", "suggestions", "test_plan"] = "summary"
     sections: ResponseSections = Field(default_factory=ResponseSections)
     validation: ResponseValidation
     withheld_notice: str | None = Field(default=None, description="Shown when claims were blocked")

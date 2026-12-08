@@ -592,3 +592,66 @@ So that I can run the system on another machine and verify the Phase 1 rubric.
 **When** it is checked against the brief's Phase 1 list
 **Then** it holds `docs/design-document.md` (measured figures filled in from `docs/resources.md`), the model configuration (`config.toml`), `docs/samples/inspection.json`, `docs/samples/model_calls.json`, and `docs/demo-script.md` (open supplied page → inspect → findings → set goal and select elements → clarification → grounded summary with usage badge)
 **And** no API secrets are present anywhere in the repository
+
+---
+
+# Phase 2 (Week 13)
+
+Phase 2 epics are added one at a time. Source: the brief's Phase 2 rubric (`GenAI_Fall26_project.md`) and the spine's P2 decisions (AD-5, AD-6, AD-7, AD-12, AD-13, AD-17). The spine's `P2-*` ids stand in for the FRs that have no PRD yet.
+
+## Epic 5: Design a test plan together with the assistant
+
+The tester gets suggested test cases grounded in the Findings in Scope and their own requirements. Each case has actions and meaningful expected results. The tester can edit cases, answer clarifications, and approve one exact plan version (G1) before any code is generated.
+**Covers:** P2-TestDesign (rubric "Collaborative test design", 4 pts). **Uses:** AD-5 (versions), AD-6 (G1, `codegen.generate` precondition), AD-7 (validated JSON), AD-10 (prompting), AD-12 (test plan shape).
+**Depends on:** Epics 1–3 (Inspection, Scope, goal, clarification, agent loop). No later epic is needed.
+
+Self-check against the brief: preconditions are not required by the brief but were added (decided with the tester) so that business-rule assumptions hidden in setup are labelled and confirmed like expected results; a per-case status was rejected (see 5.1). "Suggest cases grounded in inspected elements and user-provided requirements" → 5.1; "Include actions and meaningful expected results" → 5.1 (steps + expected with basis); "Support editing" → 5.2; "clarification" → 5.2, 5.3; "explicit approval of the test plan" → 5.4; the trust rules "Distinguish page observations from assumptions … ask the tester to confirm" → the `basis` label, enforced by code in 5.1 and gated in 5.4.
+
+### Story 5.1: Grounded test plan draft, stored as version 1
+
+As a tester,
+I want the assistant to suggest test cases from my Scope, goal and answers,
+So that I start from a plan that only uses elements that were really observed.
+
+**Acceptance Criteria:**
+
+**Given** `contracts/`
+**When** this story lands
+**Then** it holds the stored test plan shapes (AD-12): `TestPlanContent {inspection_id, goal, cases}`, `TestCase {tc_id, title, purpose, preconditions, steps, expected}`, `Precondition {description, basis: observed|tester_confirmed|assumption}`, `TestStep {action, target: FindingRef|null, value}`, `ExpectedResult {target: FindingRef|null, description, check, value, basis: observed|tester_confirmed|assumption}`
+**And** a test case has no status field: review happens through editing (5.2) and plan approval (5.4), and run results belong to the runs (Epic 7), so running a test never changes a plan version
+**And** the step actions are a closed set (goto, click, fill, select, check, uncheck, press, hover) and the checks are a closed set (visible, hidden, enabled, disabled, checked, unchecked, text_contains, value_equals, attribute_equals, url_contains)
+
+**Given** a Session with a goal, a non-empty Scope and a reachable model
+**When** the tester calls `POST /api/v1/test_design/plans {session_id}`
+**Then** `v1/test_design` runs the agent loop (validate → retry → block) with only the Findings in Scope, the goal and the Session's clarification answers, as data blocks (AD-10), and returns a job whose SSE progress matches the assistant's
+**And** if the goal isn't actionable and the last clarification wasn't skipped, it answers 409 `needs_clarification` instead of guessing
+
+**Given** the model's draft
+**When** it is validated
+**Then** every step target and every expected-result target is a `finding_id` in Scope; an action that targets a Finding must fit it (fill only on text inputs and textareas, select only on selects, check/uncheck only on checkboxes and radios); `goto` has no target; a case has at least one step and one expected result
+**And** `basis` is decided by code, never by the model: `observed` only for checks on an in-Scope Finding whose expected value is already true in the Inspection (e.g. `attribute_equals` with the exact DOM value, `visible` for a visible Finding, `disabled` when the attribute is present); everything else, such as messages, navigation or text that appears after an action, is stored as `assumption`
+**And** preconditions follow the same rule: `observed` only for page state the Inspection shows (e.g. the page URL, a field being visible or empty); business or data state such as "an account exists" or "the user is logged out" is stored as `assumption`
+**And** cases that still fail after the retries are withheld with a notice, as in FR-17, and a plan with no case left is not stored
+
+**Given** a validated draft
+**When** it is stored
+**Then** `store.append_version("test_plan", tp_id, content, derived_from=[{kind: "inspection", id, version: 1}], created_by="assistant")` writes v1, and the job's `job_done` carries the plan id and version
+**And** `GET /api/v1/test_design/plans/{tp_id}` returns the latest version (or `?version=n`), `GET /api/v1/test_design/plans?session_id=` lists the Session's plans, and every model attempt has a usage record with feature `test_design`
+
+### Story 5.2: Edit test cases; every edit is a new version
+
+As a tester, I want to edit, add, remove and reorder cases, steps and expected results, and confirm or reject assumptions (in expected results and preconditions), so that the plan says what I really mean. Each save is a new, unapproved version (`If-Match` on the version number); confirming an assumption sets `basis: tester_confirmed` and records the tester's wording. The same target and action rules as 5.1 apply to edits.
+
+### Story 5.3: Clarify expected behaviour during test design
+
+As a tester, I want the assistant to ask me when the plan rests on assumptions or my requirement is ambiguous, so that expected results come from me and not from guesses. Each open assumption becomes a question that references its case and Finding; answering it confirms or rewrites the expected result as a new version; skipping keeps it an assumption, which still blocks G1.
+
+### Story 5.4: Approve one exact plan version (G1)
+
+As a tester, I want to approve a specific plan version, so that code is generated only from what I approved. `POST /api/v1/test_design/plans/{tp_id}/approve {version, content_sha256}` records G1 through `gates.record`; it is refused while any expected result or precondition is `assumption`, when the hash doesn't match, or for an old version. `gates.require("codegen.generate")` is implemented (it currently fails closed). Any later edit creates an unapproved version.
+
+### Story 5.5: Test plan panel in the UI
+
+As a tester, I want a Test plan panel next to the Scope, so that I can generate, read, edit, confirm and approve the plan in one place: cases with steps and expected results, Finding links (FR-16), basis badges (observed / confirmed / assumption), a version picker, the usage badge, and an Approve button that stays locked until no assumption is left.
+
+**Build order:** 5.1 → 5.2 → 5.3 → 5.4 → 5.5. Diff and restore of plan versions belong to the versioning epic.

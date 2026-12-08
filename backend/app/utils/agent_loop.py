@@ -295,7 +295,7 @@ async def run(
     *,
     session_id: str,
     role: Literal["assistant", "codegen"] = "assistant",
-    mode: Literal["summary", "clarification", "suggestions"] = "summary",
+    mode: Literal["summary", "clarification", "suggestions", "test_plan"] = "summary",
     check: Check | None = None,
     preface: dict[str, list[ResponseItem]] | None = None,
     response_id: str | None = None,

@@ -32,8 +32,10 @@ class ProgressData(Model):
 
 
 class DoneData(Model):
-    result_kind: str = Field(description="e.g. 'inspection', 'response'")
+    result_kind: str = Field(description="e.g. 'inspection', 'response', 'test_plan'")
     result_id: str
+    result_version: int | None = Field(default=None, description="Version of a versioned artifact, e.g. a test plan")
+    response_id: str | None = Field(default=None, description="The stored AssistantResponse behind the result")
     inspection_status: InspectionStatus | None = None
 
 

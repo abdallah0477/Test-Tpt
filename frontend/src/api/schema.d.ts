@@ -545,6 +545,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/test_design/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Plans
+         * @description The Session's test plans, oldest first, each with its latest version.
+         */
+        get: operations["list_plans_api_v1_test_design_plans_get"];
+        put?: never;
+        /**
+         * Create Plan
+         * @description Suggest test cases for the Scope and goal; the validated draft is stored as version 1.
+         */
+        post: operations["create_plan_api_v1_test_design_plans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/events/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Plan Events */
+        get: operations["plan_events_api_v1_test_design_events__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Plan
+         * @description The latest version of a test plan, or `?version=n`.
+         */
+        get: operations["get_plan_api_v1_test_design_plans__tp_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -603,7 +664,7 @@ export interface components {
              * @default summary
              * @enum {string}
              */
-            mode: "summary" | "clarification" | "suggestions";
+            mode: "summary" | "clarification" | "suggestions" | "test_plan";
             sections?: components["schemas"]["ResponseSections"];
             validation: components["schemas"]["ResponseValidation"];
             /**
@@ -625,6 +686,18 @@ export interface components {
             /** Height */
             height: number;
         };
+        /**
+         * Basis
+         * @description Where an expected result or precondition comes from. Set by code, never by the model.
+         * @enum {string}
+         */
+        Basis: "observed" | "tester_confirmed" | "assumption";
+        /**
+         * CheckKind
+         * @description Each check maps to one Playwright assertion when code is rendered (Epic 6).
+         * @enum {string}
+         */
+        CheckKind: "visible" | "hidden" | "enabled" | "disabled" | "checked" | "unchecked" | "text_contains" | "value_equals" | "attribute_equals" | "url_contains";
         /**
          * ClarificationFromResponse
          * @description Store the first question of a validated clarification AssistantResponse as a new turn.
@@ -695,11 +768,23 @@ export interface components {
         DoneData: {
             /**
              * Result Kind
-             * @description e.g. 'inspection', 'response'
+             * @description e.g. 'inspection', 'response', 'test_plan'
              */
             result_kind: string;
             /** Result Id */
             result_id: string;
+            /**
+             * Result Version
+             * @description Version of a versioned artifact, e.g. a test plan
+             * @default null
+             */
+            result_version: number | null;
+            /**
+             * Response Id
+             * @description The stored AssistantResponse behind the result
+             * @default null
+             */
+            response_id: string | null;
             /** @default null */
             inspection_status: components["schemas"]["InspectionStatus"] | null;
         };
@@ -716,6 +801,28 @@ export interface components {
             details: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * ExpectedResult
+         * @description What must hold after the steps. A check is required.
+         */
+        ExpectedResult: {
+            target?: components["schemas"]["FindingRef"] | null;
+            /**
+             * Description
+             * @description What is checked, e.g. 'error message'
+             */
+            description?: string | null;
+            check?: components["schemas"]["CheckKind"] | null;
+            /**
+             * Attribute
+             * @description Attribute name for attribute_equals
+             */
+            attribute?: string | null;
+            /** Value */
+            value?: string | null;
+            /** @default assumption */
+            basis: components["schemas"]["Basis"];
         };
         /** FailedData */
         FailedData: {
@@ -1151,6 +1258,48 @@ export interface components {
             version?: string | null;
             /** Error */
             error?: string | null;
+            /**
+             * Load Ms
+             * @description Model load time measured by the warm-up call
+             */
+            load_ms?: number | null;
+        };
+        /** PlanJob */
+        PlanJob: {
+            /**
+             * Job Id
+             * @description Stream /api/v1/test_design/events/{job_id}; job_done.data.result_id is the tp_id
+             */
+            job_id: string;
+            /** Confidence */
+            confidence?: number | null;
+        };
+        /** PlanRequest */
+        PlanRequest: {
+            /** Session Id */
+            session_id: string;
+        };
+        /**
+         * Precondition
+         * @description What must hold before step 1. Without a check it is free text, so it can only be an assumption.
+         */
+        Precondition: {
+            target?: components["schemas"]["FindingRef"] | null;
+            /**
+             * Description
+             * @description What is checked, e.g. 'error message'
+             */
+            description?: string | null;
+            check?: components["schemas"]["CheckKind"] | null;
+            /**
+             * Attribute
+             * @description Attribute name for attribute_equals
+             */
+            attribute?: string | null;
+            /** Value */
+            value?: string | null;
+            /** @default assumption */
+            basis: components["schemas"]["Basis"];
         };
         /** ProgressData */
         ProgressData: {
@@ -1384,6 +1533,12 @@ export interface components {
             url: string;
         };
         /**
+         * StepAction
+         * @description Each action maps to one Playwright call when code is rendered (Epic 6).
+         * @enum {string}
+         */
+        StepAction: "goto" | "click" | "fill" | "select" | "check" | "uncheck" | "press" | "hover";
+        /**
          * SuggestionsRequest
          * @description With `finding_ref`: suggestions for that one Finding (detail panel). Without: for the Scope (after a skip).
          */
@@ -1391,6 +1546,110 @@ export interface components {
             /** Session Id */
             session_id: string;
             finding_ref?: components["schemas"]["FindingRef"] | null;
+        };
+        /**
+         * TestCase
+         * @description One test case. No status field: review is editing + G1, and run results live in runs/ (Epic 7).
+         */
+        TestCase: {
+            /**
+             * Tc Id
+             * @description Unique within the plan, assigned by code: tc_1, tc_2, ...
+             */
+            tc_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Purpose
+             * @default
+             */
+            purpose: string;
+            /** Preconditions */
+            preconditions?: components["schemas"]["Precondition"][];
+            /** Steps */
+            steps: components["schemas"]["TestStep"][];
+            /** Expected */
+            expected: components["schemas"]["ExpectedResult"][];
+        };
+        /**
+         * TestPlanContent
+         * @description `content` of a test_plan version (AD-12). Every FindingRef points into `inspection_id`.
+         */
+        TestPlanContent: {
+            /** Inspection Id */
+            inspection_id: string;
+            /** Goal */
+            goal?: string | null;
+            /** Cases */
+            cases: components["schemas"]["TestCase"][];
+        };
+        /** TestPlanSummary */
+        TestPlanSummary: {
+            /** Tp Id */
+            tp_id: string;
+            /** Latest Version */
+            latest_version: number;
+            /**
+             * Created At
+             * Format: date-time
+             * @description When the latest version was written
+             */
+            created_at: string;
+            /** Inspection Id */
+            inspection_id: string;
+            /** Goal */
+            goal?: string | null;
+            /** Case Count */
+            case_count: number;
+            /**
+             * Assumption Count
+             * @description Preconditions and expected results still labelled assumption
+             */
+            assumption_count: number;
+        };
+        /**
+         * TestPlanVersion
+         * @description One stored version of a test plan (the version envelope with typed content).
+         */
+        TestPlanVersion: {
+            /** Tp Id */
+            tp_id: string;
+            /** Version */
+            version: number;
+            /**
+             * Versions
+             * @description Every stored version number of this plan, oldest first
+             */
+            versions: number[];
+            /** Session Id */
+            session_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Derived From */
+            derived_from: components["schemas"]["VersionRef"][];
+            /** Restored From */
+            restored_from?: number | null;
+            /** Content Sha256 */
+            content_sha256: string;
+            content: components["schemas"]["TestPlanContent"];
+        };
+        /**
+         * TestStep
+         * @description One action. `goto` has no target and its value is the URL; every other action targets a Finding.
+         */
+        TestStep: {
+            action: components["schemas"]["StepAction"];
+            target?: components["schemas"]["FindingRef"] | null;
+            /**
+             * Value
+             * @description Text to fill, option to select, key to press, or URL
+             */
+            value?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1410,6 +1669,15 @@ export interface components {
          * @enum {string}
          */
         ValidationOutcome: "passed" | "failed_retried" | "blocked";
+        /** VersionRef */
+        VersionRef: {
+            /** Kind */
+            kind: string;
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+        };
         /**
          * Visibility
          * @enum {string}
@@ -2347,6 +2615,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelCallRecord"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_plans_api_v1_test_design_plans_get: {
+        parameters: {
+            query: {
+                session_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestPlanSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_plan_api_v1_test_design_plans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_events_api_v1_test_design_events__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSE stream of SseEvent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobQueuedEvent"] | components["schemas"]["JobProgressEvent"] | components["schemas"]["JobDoneEvent"] | components["schemas"]["JobFailedEvent"];
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_plan_api_v1_test_design_plans__tp_id__get: {
+        parameters: {
+            query?: {
+                version?: number | null;
+            };
+            header?: never;
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestPlanVersion"];
                 };
             };
             /** @description Validation Error */

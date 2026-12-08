@@ -27,6 +27,7 @@ from app.v1.assistant.routes import router as assistant_router
 from app.v1.inspection import jobs as inspection_jobs
 from app.v1.inspection.routes import router as inspection_router
 from app.v1.session.routes import router as session_router
+from app.v1.test_design.routes import router as test_design_router
 from app.v1.usage.routes import router as usage_router
 
 log = logging.getLogger("app")
@@ -126,6 +127,7 @@ app.include_router(session_router)
 app.include_router(inspection_router)
 app.include_router(assistant_router)
 app.include_router(usage_router)
+app.include_router(test_design_router)
 
 
 # ---------------------------------------------------------------- OpenAPI

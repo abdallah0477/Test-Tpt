@@ -262,6 +262,21 @@ pre {
   color: var(--bad-text);
 }
 
+.badge-observed {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.badge-tester_confirmed {
+  background: var(--info-bg);
+  color: var(--info-text);
+}
+
+.badge-assumption {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
 /* ---------------------------------------------------------------- app frame */
 
 .app {
@@ -1697,6 +1712,164 @@ details summary {
   flex-direction: column;
   align-items: flex-start;
   gap: 0.5rem;
+}
+
+/* ---------------------------------------------------------------- side panel: test plan */
+
+.test-plan-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-top: 1rem;
+  padding-bottom: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.test-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.test-plan-head .section-title {
+  margin: 0;
+  margin-right: auto;
+}
+
+.test-plan-version-picker {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.test-plan-version-picker select {
+  font: inherit;
+  font-weight: 400;
+  padding: 0.3rem 0.4rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-ctl);
+}
+
+.test-plan-actions {
+  flex-wrap: wrap;
+}
+
+.plan-cases {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.plan-case {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius-ctl);
+  padding: 0.7rem 0.85rem;
+  background: var(--surface);
+  font-size: 0.88rem;
+}
+
+.plan-case h4,
+.plan-case h5 {
+  margin: 0.5rem 0 0.3rem;
+}
+
+.plan-case-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.plan-case-number {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: var(--neutral-bg);
+  color: var(--neutral-text);
+}
+
+.plan-case-title-input {
+  flex: 1;
+  font: inherit;
+  font-weight: 700;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-ctl);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.plan-case-purpose {
+  margin: 0.2rem 0;
+}
+
+.plan-case-purpose-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-top: 0.3rem;
+}
+
+.plan-case-purpose-field textarea {
+  font: inherit;
+  font-weight: 400;
+  color: var(--text);
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-ctl);
+  background: var(--surface);
+  resize: vertical;
+}
+
+.plan-checks,
+.plan-steps {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.plan-checks {
+  list-style: none;
+  padding-left: 0;
+}
+
+.plan-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.plan-check-text {
+  flex: 1 1 auto;
+  min-width: 10rem;
+}
+
+.plan-check-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

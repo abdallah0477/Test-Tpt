@@ -598,8 +598,126 @@ export interface paths {
          * @description The latest version of a test plan, or `?version=n`.
          */
         get: operations["get_plan_api_v1_test_design_plans__tp_id__get"];
-        put?: never;
+        /**
+         * Edit Plan
+         * @description Whole-content replace: add/remove/reorder/reword are all this one operation.
+         *
+         *     Every successful edit is a new version (vN+1), guarded by If-Match optimistic
+         *     concurrency keyed on the version number. Identical content is a no-op (200,
+         *     `changed: false`, nothing written).
+         */
+        put: operations["edit_plan_api_v1_test_design_plans__tp_id__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/clarify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clarify
+         * @description Ask a grounded question about the next open (unskipped) assumption of this plan.
+         */
+        post: operations["clarify_api_v1_test_design_plans__tp_id__clarify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/clarification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Plan Clarification
+         * @description Every stored clarification turn of this plan, oldest first.
+         */
+        get: operations["list_plan_clarification_api_v1_test_design_plans__tp_id__clarification_get"];
+        put?: never;
+        /**
+         * Add Plan Clarification
+         * @description Store the question of a validated clarification response as a new turn, keyed by {tc_id, path}.
+         */
+        post: operations["add_plan_clarification_api_v1_test_design_plans__tp_id__clarification_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/clarification/{clr_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Plan Clarification
+         * @description Apply the tester's answer through 5.2's validated edit path: basis becomes tester_confirmed
+         *     (or observed, if holds_now() already proves it).
+         */
+        post: operations["answer_plan_clarification_api_v1_test_design_plans__tp_id__clarification__clr_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/clarification/{clr_id}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skip Plan Clarification
+         * @description Explicit skip only: the item's basis is untouched and it's excluded from future /clarify picks.
+         */
+        post: operations["skip_plan_clarification_api_v1_test_design_plans__tp_id__clarification__clr_id__skip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Plan
+         * @description Record a G1 Approval for the exact version the tester reviewed.
+         *
+         *     Refused (409) if `version` is not the plan's current latest version, if
+         *     `content_sha256` does not match that version's stored hash, or if any
+         *     precondition/expected result is still basis `assumption`. Re-approving the
+         *     same version is allowed: `gates.require` only needs one matching Approval.
+         */
+        post: operations["approve_plan_api_v1_test_design_plans__tp_id__approve_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -614,6 +732,34 @@ export interface components {
         AnswerRequest: {
             /** Text */
             text: string;
+        };
+        /**
+         * Approval
+         * @description One line of sessions/{ses}/approvals.jsonl, written only by gates.record() (AD-6).
+         */
+        Approval: {
+            gate: components["schemas"]["Gate"];
+            /** Session Id */
+            session_id: string;
+            /** Target */
+            target: components["schemas"]["VersionRef"] | components["schemas"]["OriginTarget"];
+            /** Content Sha256 */
+            content_sha256?: string | null;
+            /**
+             * Approved At
+             * Format: date-time
+             */
+            approved_at?: string;
+        };
+        /**
+         * ApprovePlanRequest
+         * @description Body of POST /plans/{tp_id}/approve: the exact version and hash the tester reviewed.
+         */
+        ApprovePlanRequest: {
+            /** Version */
+            version: number;
+            /** Content Sha256 */
+            content_sha256: string;
         };
         /** AssistantJob */
         AssistantJob: {
@@ -664,7 +810,7 @@ export interface components {
              * @default summary
              * @enum {string}
              */
-            mode: "summary" | "clarification" | "suggestions" | "test_plan";
+            mode: "summary" | "clarification" | "suggestions" | "test_plan" | "plan_clarification";
             sections?: components["schemas"]["ResponseSections"];
             validation: components["schemas"]["ResponseValidation"];
             /**
@@ -698,6 +844,11 @@ export interface components {
          * @enum {string}
          */
         CheckKind: "visible" | "hidden" | "enabled" | "disabled" | "checked" | "unchecked" | "text_contains" | "value_equals" | "attribute_equals" | "url_contains";
+        /** ClarificationAnswerRequest */
+        ClarificationAnswerRequest: {
+            /** Text */
+            text: string;
+        };
         /**
          * ClarificationFromResponse
          * @description Store the first question of a validated clarification AssistantResponse as a new turn.
@@ -728,6 +879,14 @@ export interface components {
             asked_at?: string;
             /** Answered At */
             answered_at?: string | null;
+        };
+        /**
+         * ClarifyResponseRequest
+         * @description Body of POST /plans/{tp_id}/clarification: store the question of a validated response as a new turn.
+         */
+        ClarifyResponseRequest: {
+            /** Response Id */
+            response_id: string;
         };
         /** ConfidenceReport */
         ConfidenceReport: {
@@ -787,6 +946,67 @@ export interface components {
             response_id: string | null;
             /** @default null */
             inspection_status: components["schemas"]["InspectionStatus"] | null;
+        };
+        /**
+         * EditExpected
+         * @description Same shape as EditPrecondition; ExpectedResult's `check` is required, enforced on build.
+         */
+        EditExpected: {
+            target?: components["schemas"]["FindingRef"] | null;
+            /** Description */
+            description?: string | null;
+            check?: components["schemas"]["CheckKind"] | null;
+            /** Attribute */
+            attribute?: string | null;
+            /** Value */
+            value?: string | null;
+            /** @default assumption */
+            basis: components["schemas"]["Basis"];
+        };
+        /**
+         * EditPlanRequest
+         * @description Body of PUT /plans/{tp_id}: the whole edited plan content, replacing vN's cases.
+         */
+        EditPlanRequest: {
+            /** Cases */
+            cases: components["schemas"]["EditTestCase"][];
+        };
+        /** EditPrecondition */
+        EditPrecondition: {
+            target?: components["schemas"]["FindingRef"] | null;
+            /** Description */
+            description?: string | null;
+            check?: components["schemas"]["CheckKind"] | null;
+            /** Attribute */
+            attribute?: string | null;
+            /** Value */
+            value?: string | null;
+            /** @default assumption */
+            basis: components["schemas"]["Basis"];
+        };
+        /** EditTestCase */
+        EditTestCase: {
+            /**
+             * Tc Id
+             * @description Cite an id from vN to keep it; omit for a new case
+             */
+            tc_id?: string | null;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Purpose
+             * @default
+             */
+            purpose: string;
+            /** Preconditions */
+            preconditions?: components["schemas"]["EditPrecondition"][];
+            /** Steps */
+            steps?: components["schemas"]["TestStep"][];
+            /** Expected */
+            expected?: components["schemas"]["EditExpected"][];
         };
         /** ErrorBody */
         ErrorBody: {
@@ -918,6 +1138,11 @@ export interface components {
             /** Label */
             label?: string | null;
         };
+        /**
+         * Gate
+         * @enum {string}
+         */
+        Gate: "G0" | "G1" | "G2" | "G3" | "G4" | "G5";
         /** GoalEntry */
         GoalEntry: {
             /** Text */
@@ -1264,6 +1489,43 @@ export interface components {
              */
             load_ms?: number | null;
         };
+        /** OriginTarget */
+        OriginTarget: {
+            /** Origin */
+            origin: string;
+        };
+        /**
+         * PlanClarificationTurn
+         * @description One turn of a test plan's clarification flow (Story 5.3), stored in
+         *     artifacts/test_plan/{tp_id}/clarification.json. Keyed by {tc_id, path} (the same addressing
+         *     5.2's edit problems use, e.g. "preconditions[0]", "expected[2]"), not by plan version, so a
+         *     turn survives later unrelated edits.
+         */
+        PlanClarificationTurn: {
+            /** Clr Id */
+            clr_id: string;
+            /** Tc Id */
+            tc_id: string;
+            /** Path */
+            path: string;
+            target?: components["schemas"]["FindingRef"] | null;
+            /** Question */
+            question: string;
+            /** Answer */
+            answer?: string | null;
+            /**
+             * Skipped
+             * @default false
+             */
+            skipped: boolean;
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at?: string;
+            /** Answered At */
+            answered_at?: string | null;
+        };
         /** PlanJob */
         PlanJob: {
             /**
@@ -1582,6 +1844,42 @@ export interface components {
             goal?: string | null;
             /** Cases */
             cases: components["schemas"]["TestCase"][];
+        };
+        /**
+         * TestPlanEditResult
+         * @description Response of PUT /plans/{tp_id}: the stored version plus whether a new one was written.
+         */
+        TestPlanEditResult: {
+            /** Tp Id */
+            tp_id: string;
+            /** Version */
+            version: number;
+            /**
+             * Versions
+             * @description Every stored version number of this plan, oldest first
+             */
+            versions: number[];
+            /** Session Id */
+            session_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Derived From */
+            derived_from: components["schemas"]["VersionRef"][];
+            /** Restored From */
+            restored_from?: number | null;
+            /** Content Sha256 */
+            content_sha256: string;
+            content: components["schemas"]["TestPlanContent"];
+            /**
+             * Changed
+             * @description False when the edit matched vN byte-for-byte: vN is returned, nothing written
+             */
+            changed: boolean;
         };
         /** TestPlanSummary */
         TestPlanSummary: {
@@ -2744,6 +3042,243 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestPlanVersion"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_plan_api_v1_test_design_plans__tp_id__put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestPlanEditResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clarify_api_v1_test_design_plans__tp_id__clarify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_plan_clarification_api_v1_test_design_plans__tp_id__clarification_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanClarificationTurn"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_plan_clarification_api_v1_test_design_plans__tp_id__clarification_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClarifyResponseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanClarificationTurn"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_plan_clarification_api_v1_test_design_plans__tp_id__clarification__clr_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+                clr_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClarificationAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestPlanEditResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skip_plan_clarification_api_v1_test_design_plans__tp_id__clarification__clr_id__skip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+                clr_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanClarificationTurn"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_plan_api_v1_test_design_plans__tp_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovePlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
                 };
             };
             /** @description Validation Error */

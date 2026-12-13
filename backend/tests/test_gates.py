@@ -52,7 +52,7 @@ def test_record_rejects_wrong_target():
         gates.record("G0", "ses_1", origin="not a url")
 
 
-@pytest.mark.parametrize("action", ["codegen.generate", "execution.run", "execution.rerun", "maintenance.apply"])
+@pytest.mark.parametrize("action", ["execution.run", "execution.rerun", "maintenance.apply"])
 def test_phase2_actions_fail_closed(action):
     with pytest.raises(gates.GateNotImplementedError):
         gates.require(action, "ses_1")
@@ -61,3 +61,25 @@ def test_phase2_actions_fail_closed(action):
 def test_unknown_action_fails_closed():
     with pytest.raises(gates.GateError):
         gates.require("runner.anything", "ses_1")
+
+
+def test_codegen_generate_passes_with_matching_g1_approval():
+    gates.record("G1", "ses_1", target=VersionRef(kind="test_plan", id="tp_1", version=2), content_sha256="ab" * 32)
+    gates.require("codegen.generate", "ses_1", "tp_1", 2)
+
+
+def test_codegen_generate_raises_without_or_with_older_approval():
+    # no approval at all
+    with pytest.raises(gates.GateError) as exc:
+        gates.require("codegen.generate", "ses_1", "tp_1", 1)
+    assert not isinstance(exc.value, gates.GateNotImplementedError)
+
+    # only an earlier version is approved
+    gates.record("G1", "ses_1", target=VersionRef(kind="test_plan", id="tp_1", version=1), content_sha256="ab" * 32)
+    with pytest.raises(gates.GateError) as exc:
+        gates.require("codegen.generate", "ses_1", "tp_1", 2)
+    assert not isinstance(exc.value, gates.GateNotImplementedError)
+
+    # a different session's approval does not count
+    with pytest.raises(gates.GateError):
+        gates.require("codegen.generate", "ses_2", "tp_1", 1)

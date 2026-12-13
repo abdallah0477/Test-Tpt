@@ -9,6 +9,7 @@ import { assignScopeColors } from '../session/scopeColors'
 import { onlyRecorded, removeId, scopeBelongsElsewhere, scopeIdsFor, toggleId } from '../session/scopeOps'
 import { ScopePanel } from '../session/ScopePanel'
 import type { SessionEditing } from '../session/useSessionEditing'
+import { TestPlanPanel } from '../test_design/TestPlanPanel'
 import { Icon } from '../../shell/Icon'
 import { FindingDetail } from './FindingDetail'
 import { FindingsTable } from './FindingsTable'
@@ -143,6 +144,7 @@ export function InspectionWorkspace({ inspection, busy, onRetry, onReinspect, ed
           onClear={() => setScope([])}
           onShow={setActiveId}
         />
+        <TestPlanPanel session={session ?? null} inspectionId={inspectionId} scopeCount={scopeIds.length} />
         {active ? (
           <FindingDetail inspectionId={inspectionId} finding={active} number={index + 1} sessionId={session?.session_id ?? null} />
         ) : (

@@ -97,6 +97,16 @@ def _require_load_url(session_id: str, url: str) -> None:
         raise GateError("runner.load_url", f"origin {origin} has no G0 approval in this session")
 
 
+def _require_codegen_generate(session_id: str, tp_id: str, version: int) -> None:
+    target = VersionRef(kind="test_plan", id=tp_id, version=version)
+    for approval in approvals(session_id):
+        if approval.gate is Gate.G1 and approval.target == target:
+            return
+    raise GateError(
+        "codegen.generate", f"no G1 approval for test_plan {tp_id} version {version} in session {session_id}"
+    )
+
+
 def _phase2(action: str, preconditions: str) -> Callable[..., None]:
     def check(*_args, **_kwargs) -> None:
         raise GateNotImplementedError(action, f"not available yet (needs: {preconditions})")
@@ -106,9 +116,7 @@ def _phase2(action: str, preconditions: str) -> Callable[..., None]:
 
 REQUIREMENTS: dict[str, Callable[..., None]] = {
     "runner.load_url": _require_load_url,
-    "codegen.generate": _phase2(
-        "codegen.generate", "G1 on that test_plan version, no expected result left as assumption"
-    ),
+    "codegen.generate": _require_codegen_generate,
     "execution.run": _phase2(
         "execution.run", "validation passed + G2 + G3 on that test_code version + G0 for every origin"
     ),

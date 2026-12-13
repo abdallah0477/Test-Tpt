@@ -26,6 +26,7 @@ export const MODE_LABEL: Record<AssistantResponse['mode'], string> = {
   clarification: 'Clarification',
   suggestions: 'Suggestions (from Scope only)',
   test_plan: 'Test plan draft',
+  plan_clarification: 'Test plan clarification',
 }
 
 export function validationText(response: AssistantResponse): string {

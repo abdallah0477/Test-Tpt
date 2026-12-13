@@ -4,9 +4,10 @@ Feature-written text (instructions, task) is trusted. The Findings in Scope, the
 the tester's clarification answers and the page URL go into data blocks only.
 """
 
-from contracts import Finding, Inspection, Session
+from contracts import Finding, Inspection, Session, TestPlanContent
 
 from app.utils import prompting
+from app.v1.test_design import plan
 from app.v1.test_design.schemas import MAX_CASES
 
 INSTRUCTIONS = f"""Suggest between 1 and {MAX_CASES} test cases for the tester's Testing goal, using ONLY the \
@@ -49,3 +50,61 @@ def plan_parts(session: Session, findings: list[Finding], inspection: Inspection
         history=history(session),
         extra={"page": {"url": inspection.final_url or inspection.requested_url}},
     )
+
+
+# ---------------------------------------------------------------- clarification (Story 5.3)
+#
+# The precedent to mirror is v1/assistant's _start_clarification / clarification_parts /
+# clarification_check: one grounded question, LoopScope(inspection) (the whole Inspection, not
+# Scope-restricted), a check hook enforcing exactly one question.
+
+PLAN_CLARIFICATION_INSTRUCTIONS = (
+    "One item of the test plan is still an assumption: it has not been confirmed. Ask the tester exactly ONE "
+    "specific question in `questions` to confirm or correct the targeted item described in the target_item "
+    "data. Cite the FindingRef it is about in `refs` when target_item names one. Put grounded facts that "
+    "motivate the question in `observed` (each citing refs), or leave it empty. Use only the findings data; "
+    "never invent facts and never use outside knowledge of the site."
+)
+
+
+def plan_clarification_parts(
+    item: plan.OpenAssumption, content: TestPlanContent, inspection: Inspection
+) -> prompting.PromptParts:
+    check = item.item.check
+    target = item.item.target
+    return prompting.PromptParts(
+        instructions=PLAN_CLARIFICATION_INSTRUCTIONS,
+        task="Ask your one clarification question now as JSON.",
+        inspection_id=inspection.inspection_id,
+        findings=inspection.findings,
+        goal=content.goal,
+        extra={
+            "target_item": {
+                "tc_id": item.tc_id,
+                "path": item.path,
+                "description": item.item.description,
+                "check": check.value if check else None,
+                "attribute": item.item.attribute,
+                "value": item.item.value,
+                "finding_id": target.finding_id if target else None,
+            }
+        },
+    )
+
+
+def plan_clarification_check(item: plan.OpenAssumption):
+    """Extra rules for the plan clarification answer: exactly one question, citing the targeted
+    Finding (if any) in `refs`."""
+    target_finding_id = item.item.target.finding_id if item.item.target else None
+
+    def check(output) -> list[tuple[str | None, int | None, str]]:
+        problems: list[tuple[str | None, int | None, str]] = []
+        if not output.questions:
+            problems.append((None, None, "ask exactly one clarification question in `questions`"))
+        for index in range(1, len(output.questions)):
+            problems.append(("questions", index, "ask only one clarification question"))
+        if output.questions and target_finding_id and target_finding_id not in output.questions[0].refs:
+            problems.append(("questions", 0, f"cite the targeted Finding {target_finding_id} in refs"))
+        return problems
+
+    return check

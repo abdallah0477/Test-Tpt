@@ -1,8 +1,9 @@
 """Test design (Story 5.1): a grounded test plan draft, stored as version 1.
+Editing (Story 5.2): PUT /plans/{tp_id} replaces the whole content; every edit is a new version.
 
 Flow: POST /plans {session_id} -> {job_id} -> SSE /events/{job_id}
 -> job_done.data {result_kind "test_plan", result_id tp_id, result_version 1, response_id}
--> GET /plans/{tp_id}
+-> GET /plans/{tp_id} -> PUT /plans/{tp_id} {cases: [...]} (If-Match: <version>) -> vN+1
 
 v1/test_design is the only writer of artifacts/test_plan/ (store.append_version, AD-4, AD-5).
 It reads the Session and Inspection through utils/context and never writes session.json.
@@ -11,22 +12,40 @@ clarification question through /api/v1/assistant/clarify, as for the Scope summa
 """
 
 from contracts import (
+    Approval,
+    AssistantResponse,
     Basis,
     DoneData,
+    Gate,
+    Inspection,
+    PlanClarificationTurn,
     SseEvent,
     TestPlanContent,
     VersionRef,
+    content_sha256,
     is_id,
     new_id,
 )
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Header, Query
 
-from app.utils import agent_loop, confidence, context, jobs, model_client, store
+from app.utils import agent_loop, confidence, context, gates, jobs, model_client, store
 from app.utils.agent_loop import LoopScope
 from app.utils.errors import ApiError
 from app.utils.events import event_response
 from app.v1.test_design import plan, prompts
-from app.v1.test_design.schemas import PlanDraft, PlanJob, PlanRequest, TestPlanSummary, TestPlanVersion
+from app.v1.test_design.schemas import (
+    ApprovePlanRequest,
+    ClarificationAnswerRequest,
+    ClarifyResponseRequest,
+    EditPlanRequest,
+    PlanClarificationOutput,
+    PlanDraft,
+    PlanJob,
+    PlanRequest,
+    TestPlanEditResult,
+    TestPlanSummary,
+    TestPlanVersion,
+)
 
 router = APIRouter(prefix="/api/v1/test_design", tags=["test_design"])
 
@@ -166,3 +185,253 @@ def list_plans(session_id: str = Query()) -> list[TestPlanSummary]:
 def get_plan(tp_id: str, version: int | None = Query(default=None, ge=1)) -> TestPlanVersion:
     """The latest version of a test plan, or `?version=n`."""
     return _version(tp_id, version)
+
+
+def _parse_if_match(if_match: str | None) -> int:
+    """`If-Match: <version>` (quotes and W/ allowed): the version this edit was based on."""
+    if if_match is None:
+        raise ApiError(428, "if_match_required", "send If-Match: <version> from the plan version you edited")
+    raw = if_match.strip().removeprefix("W/").strip('"')
+    if not raw.isdigit():
+        raise ApiError(400, "invalid_if_match", "If-Match must be the plan version, e.g. If-Match: 3")
+    return int(raw)
+
+
+@router.put("/plans/{tp_id}", response_model=TestPlanEditResult)
+def edit_plan(tp_id: str, body: EditPlanRequest, if_match: str | None = Header(default=None)) -> TestPlanEditResult:
+    """Whole-content replace: add/remove/reorder/reword are all this one operation.
+
+    Every successful edit is a new version (vN+1), guarded by If-Match optimistic
+    concurrency keyed on the version number. Identical content is a no-op (200,
+    `changed: false`, nothing written).
+    """
+    expected_version = _parse_if_match(if_match)
+    stored = _version(tp_id)
+    if expected_version != stored.version:
+        raise ApiError(
+            409,
+            "version_conflict",
+            "the plan changed since this edit was based on it",
+            {"latest_version": stored.version},
+        )
+
+    inspection = Inspection.model_validate(store.read_json(context.inspection_path(stored.content.inspection_id)))
+    content, problems = plan.apply_edit(body, tp_id, inspection, stored.content)
+    if problems:
+        raise ApiError(422, "invalid_plan", "the edited plan is invalid", {"problems": problems})
+
+    new_hash = content_sha256(content.model_dump(mode="json"))
+    if new_hash == stored.content_sha256:
+        return TestPlanEditResult(**stored.model_dump(mode="json"), changed=False)
+
+    try:
+        envelope = store.append_version(
+            KIND,
+            tp_id,
+            content,
+            session_id=stored.session_id,
+            created_by="tester",
+            derived_from=[
+                VersionRef(kind=KIND, id=tp_id, version=stored.version),
+                VersionRef(kind="inspection", id=inspection.inspection_id, version=1),
+            ],
+            expected_version=expected_version,
+        )
+    except store.ConflictError as exc:
+        raise ApiError(
+            409,
+            "version_conflict",
+            "the plan changed since this edit was based on it",
+            {"latest_version": exc.current_rev},
+        ) from exc
+
+    return TestPlanEditResult(
+        tp_id=envelope.id,
+        version=envelope.version,
+        versions=store.list_versions(KIND, tp_id),
+        session_id=envelope.session_id,
+        created_at=envelope.created_at,
+        created_by=envelope.created_by,
+        derived_from=envelope.derived_from,
+        restored_from=envelope.restored_from,
+        content_sha256=envelope.content_sha256,
+        content=TestPlanContent.model_validate(envelope.content),
+        changed=True,
+    )
+
+
+# ---------------------------------------------------------------- clarification (Story 5.3)
+#
+# One assumption clarified per /clarify call; code (plan.next_open_assumption) picks it, never
+# the client or the model. /clarification re-derives the same deterministic target to key the
+# stored turn by {tc_id, path}. Answering reuses apply_edit()/build_edit_case() (Story 5.2) --
+# it is not a separate, narrower rewrite of that logic.
+
+
+@router.post("/plans/{tp_id}/clarify", response_model=PlanJob, status_code=202)
+async def clarify(tp_id: str) -> PlanJob:
+    """Ask a grounded question about the next open (unskipped) assumption of this plan."""
+    stored = _version(tp_id)
+    target = plan.next_open_assumption(stored.content, plan.load_turns(tp_id))
+    if target is None:
+        raise ApiError(409, "no_open_assumptions", "there are no open assumptions left to clarify")
+    inspection = Inspection.model_validate(store.read_json(context.inspection_path(stored.content.inspection_id)))
+    await _require_model()
+    scope = LoopScope(inspection)  # a question may reference any Finding of the Inspection, not only the Scope
+
+    async def runner(job: jobs.Job) -> DoneData:
+        result = await agent_loop.run(
+            FEATURE,
+            PlanClarificationOutput,
+            prompts.plan_clarification_parts(target, stored.content, inspection),
+            scope,
+            session_id=stored.session_id,
+            mode="plan_clarification",
+            check=prompts.plan_clarification_check(target),
+            response_id=job.job_id,
+            progress=job.progress,
+        )
+        response = result.response
+        output = result.output if isinstance(result.output, PlanClarificationOutput) else None
+        if output is None or not output.questions:
+            raise jobs.JobError(
+                "no_question",
+                response.withheld_notice or "no clarification question passed validation",
+                {"response_id": response.response_id},
+            )
+        return DoneData(result_kind="clarification", result_id=response.response_id, response_id=response.response_id)
+
+    job = jobs.start(agent_loop.allocate_response_id(), stored.session_id, runner)
+    return PlanJob(job_id=job.job_id)
+
+
+@router.post("/plans/{tp_id}/clarification", response_model=PlanClarificationTurn)
+def add_plan_clarification(tp_id: str, body: ClarifyResponseRequest) -> PlanClarificationTurn:
+    """Store the question of a validated clarification response as a new turn, keyed by {tc_id, path}."""
+    stored = _version(tp_id)
+    path = agent_loop.response_path(stored.session_id, body.response_id)
+    if not is_id(body.response_id, "resp") or not store.exists(path):
+        raise ApiError(404, "response_not_found", f"response {body.response_id} is not stored in this session")
+    response = AssistantResponse.model_validate(store.read_json(path))
+    if response.mode != "plan_clarification" or not response.sections.next_step:
+        raise ApiError(422, "no_question", "this response holds no validated clarification question")
+    target = plan.next_open_assumption(stored.content, plan.load_turns(tp_id))
+    if target is None:
+        raise ApiError(409, "no_open_assumptions", "there are no open assumptions left to clarify")
+    question = response.sections.next_step[0]
+    return plan.add_turn(tp_id, question.text, target)
+
+
+@router.post("/plans/{tp_id}/clarification/{clr_id}/answer", response_model=TestPlanEditResult)
+def answer_plan_clarification(tp_id: str, clr_id: str, body: ClarificationAnswerRequest) -> TestPlanEditResult:
+    """Apply the tester's answer through 5.2's validated edit path: basis becomes tester_confirmed
+    (or observed, if holds_now() already proves it)."""
+    text = body.text.strip()
+    if not text:
+        raise ApiError(422, "invalid_answer", "the answer must not be empty")
+    stored = _version(tp_id)
+    turn = plan.find_turn(tp_id, clr_id)
+    if turn is None:
+        raise ApiError(404, "clarification_not_found", f"no clarification turn {clr_id}")
+    if turn.answer is not None or turn.skipped:
+        raise ApiError(409, "clarification_closed", "this question was already answered or skipped")
+    if plan.resolve_item(stored.content, turn.tc_id, turn.path) is None:
+        raise ApiError(404, "item_not_found", f"{turn.tc_id} {turn.path} is no longer part of the latest version")
+
+    inspection = Inspection.model_validate(store.read_json(context.inspection_path(stored.content.inspection_id)))
+    edit_body = plan.build_answer_edit(stored.content, turn.tc_id, turn.path, text)
+    content, problems = plan.apply_edit(edit_body, tp_id, inspection, stored.content)
+    if problems:
+        raise ApiError(422, "invalid_plan", "the answer could not be applied", {"problems": problems})
+
+    try:
+        envelope = store.append_version(
+            KIND,
+            tp_id,
+            content,
+            session_id=stored.session_id,
+            created_by="tester",
+            derived_from=[
+                VersionRef(kind=KIND, id=tp_id, version=stored.version),
+                VersionRef(kind="inspection", id=inspection.inspection_id, version=1),
+            ],
+            expected_version=stored.version,
+        )
+    except store.ConflictError as exc:
+        raise ApiError(
+            409,
+            "version_conflict",
+            "the plan changed since this answer was computed",
+            {"latest_version": exc.current_rev},
+        ) from exc
+    plan.close_turn(tp_id, clr_id, answer=text, skipped=False)
+    return TestPlanEditResult(
+        tp_id=envelope.id,
+        version=envelope.version,
+        versions=store.list_versions(KIND, tp_id),
+        session_id=envelope.session_id,
+        created_at=envelope.created_at,
+        created_by=envelope.created_by,
+        derived_from=envelope.derived_from,
+        restored_from=envelope.restored_from,
+        content_sha256=envelope.content_sha256,
+        content=TestPlanContent.model_validate(envelope.content),
+        changed=True,
+    )
+
+
+@router.post("/plans/{tp_id}/clarification/{clr_id}/skip", response_model=PlanClarificationTurn)
+def skip_plan_clarification(tp_id: str, clr_id: str) -> PlanClarificationTurn:
+    """Explicit skip only: the item's basis is untouched and it's excluded from future /clarify picks."""
+    _version(tp_id)
+    turn = plan.find_turn(tp_id, clr_id)
+    if turn is None:
+        raise ApiError(404, "clarification_not_found", f"no clarification turn {clr_id}")
+    if turn.answer is not None or turn.skipped:
+        raise ApiError(409, "clarification_closed", "this question was already answered or skipped")
+    return plan.close_turn(tp_id, clr_id, answer=None, skipped=True)
+
+
+@router.get("/plans/{tp_id}/clarification", response_model=list[PlanClarificationTurn])
+def list_plan_clarification(tp_id: str) -> list[PlanClarificationTurn]:
+    """Every stored clarification turn of this plan, oldest first."""
+    _version(tp_id)
+    return plan.load_turns(tp_id)
+
+
+# ---------------------------------------------------------------- approval (Story 5.4)
+
+
+@router.post("/plans/{tp_id}/approve", response_model=Approval)
+def approve_plan(tp_id: str, body: ApprovePlanRequest) -> Approval:
+    """Record a G1 Approval for the exact version the tester reviewed.
+
+    Refused (409) if `version` is not the plan's current latest version, if
+    `content_sha256` does not match that version's stored hash, or if any
+    precondition/expected result is still basis `assumption`. Re-approving the
+    same version is allowed: `gates.require` only needs one matching Approval.
+    """
+    stored = _version(tp_id)
+    if body.version != stored.version:
+        raise ApiError(
+            409,
+            "version_conflict",
+            "only the plan's current latest version may be approved",
+            {"latest_version": stored.version},
+        )
+    if body.content_sha256 != stored.content_sha256:
+        raise ApiError(409, "content_mismatch", "content_sha256 does not match the stored version")
+    open_items = plan.open_assumptions(stored.content)
+    if open_items:
+        raise ApiError(
+            409,
+            "assumptions_remain",
+            "every precondition and expected result must be resolved before approval",
+            {"open": [{"tc_id": item.tc_id, "path": item.path} for item in open_items]},
+        )
+    return gates.record(
+        Gate.G1,
+        stored.session_id,
+        target=VersionRef(kind=KIND, id=tp_id, version=stored.version),
+        content_sha256=stored.content_sha256,
+    )

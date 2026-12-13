@@ -13,6 +13,9 @@
 - build_content() assigns tc_1, tc_2, ... and turns finding_ids into FindingRefs.
 """
 
+import re
+from dataclasses import dataclass
+
 from contracts import (
     Basis,
     CheckKind,
@@ -20,17 +23,30 @@ from contracts import (
     Finding,
     FindingRef,
     Inspection,
+    PlanClarificationTurn,
     Precondition,
     StepAction,
     TestCase,
     TestPlanContent,
     TestStep,
     Visibility,
+    new_id,
+    utc_now,
 )
 from pydantic import ValidationError
 
+from app.utils import store
 from app.utils.agent_loop import LoopScope
-from app.v1.test_design.schemas import DraftCase, DraftCheck, DraftPrecondition, PlanDraft
+from app.v1.test_design.schemas import (
+    DraftCase,
+    DraftCheck,
+    DraftPrecondition,
+    EditExpected,
+    EditPlanRequest,
+    EditPrecondition,
+    EditTestCase,
+    PlanDraft,
+)
 
 TEXT_INPUT_TYPES = {
     "text", "email", "password", "search", "tel", "url", "number",
@@ -268,3 +284,359 @@ def check_draft(scope: LoopScope):
         return [("cases", i, problem) for i, case in enumerate(output.cases) for problem in case_problems(case, scope)]
 
     return check
+
+
+# ---------------------------------------------------------------- edit path (Story 5.2)
+#
+# PUT /plans/{tp_id} replaces the whole plan content. Target/action fit reuses action_problem,
+# check_problem and holds_now exactly as above, generalized to every Finding of the Inspection
+# instead of just the Scope. `basis` is recomputed here too: a client can only claim
+# tester_confirmed or assumption; `observed` is always decided by holds_now(), win or lose.
+
+_TC_NUMBER = re.compile(r"^tc_(\d+)$")
+
+
+def _case_number(tc_id: str) -> int:
+    m = _TC_NUMBER.match(tc_id)
+    return int(m.group(1)) if m else 0
+
+
+def max_case_number(tp_id: str) -> int:
+    """Highest tc_id number ever used in any stored version of this plan, so a deleted id is never reused."""
+    highest = 0
+    for version in store.list_versions("test_plan", tp_id):
+        envelope = store.read_version("test_plan", tp_id, version)
+        for case in envelope.content.get("cases", []):
+            highest = max(highest, _case_number(case.get("tc_id", "")))
+    return highest
+
+
+def _resolve_target(
+    findings: dict[str, Finding], inspection_id: str, ref: FindingRef | None
+) -> tuple[Finding | None, str | None]:
+    """The Finding a target names, or why it can't be resolved."""
+    if ref is None:
+        return None, None
+    if ref.inspection_id != inspection_id:
+        return None, f"{ref.finding_id} belongs to another Inspection"
+    finding = findings.get(ref.finding_id)
+    if finding is None:
+        return None, f"{ref.finding_id} is not a Finding of this Inspection"
+    return finding, None
+
+
+def recomputed_basis(
+    client_basis: Basis, check: CheckKind | None, finding: Finding | None, attribute: str | None, value: str | None,
+    page_url: str,
+) -> Basis:
+    """`observed` is proof, never a claim: holds_now() proving true wins over whatever the client sent;
+    a client claim of `observed` that holds_now() can't prove is rejected."""
+    if check is not None and holds_now(check, finding, attribute, value, page_url):
+        return Basis.observed
+    if client_basis is Basis.observed:
+        raise ValueError("basis observed is set by code only")
+    return client_basis
+
+
+def build_edit_case(
+    draft: EditTestCase, tc_id: str, inspection: Inspection, findings: dict[str, Finding]
+) -> tuple[TestCase | None, list[dict]]:
+    """The stored TestCase for one edited case, or the problems that block it ({tc_id, path, message})."""
+    problems: list[dict] = []
+
+    def problem(path: str, message: str) -> None:
+        problems.append({"tc_id": tc_id, "path": path, "message": message})
+
+    if not draft.title.strip():
+        problem("title", "the case needs a title")
+    if not draft.steps:
+        problem("steps", "the case needs at least one step")
+    if not draft.expected:
+        problem("expected", "the case needs at least one expected result")
+
+    page_url = inspection.final_url or inspection.requested_url
+    inspection_id = inspection.inspection_id
+
+    steps: list[TestStep] = []
+    for i, step in enumerate(draft.steps):
+        path = f"steps[{i}]"
+        if step.action is StepAction.press and not is_key(step.value):
+            problem(path, f"press needs a key name such as Enter or Tab, not {step.value!r}")
+        finding, err = _resolve_target(findings, inspection_id, step.target)
+        if err:
+            problem(path, err)
+        elif finding is not None and (fit := action_problem(step.action, finding)):
+            problem(path, fit)
+        try:
+            steps.append(TestStep(action=step.action, target=step.target, value=step.value))
+        except ValidationError as exc:
+            for e in exc.errors()[:1]:
+                problem(path, e["msg"].removeprefix("Value error, "))
+
+    def build_checks(
+        name: str, items: list[EditPrecondition] | list[EditExpected], model_cls: type, basis_page_url: str
+    ) -> list:
+        built = []
+        for i, item in enumerate(items):
+            path = f"{name}[{i}]"
+            finding, err = _resolve_target(findings, inspection_id, item.target)
+            if err:
+                problem(path, err)
+            elif item.check is not None and finding is not None and (fit := check_problem(item.check, finding)):
+                problem(path, fit)
+            try:
+                basis = recomputed_basis(item.basis, item.check, finding, item.attribute, item.value, basis_page_url)
+            except ValueError as exc:
+                problem(path, str(exc))
+                continue
+            try:
+                built.append(
+                    model_cls(
+                        target=item.target,
+                        description=item.description,
+                        check=item.check,
+                        attribute=item.attribute,
+                        value=item.value,
+                        basis=basis,
+                    )
+                )
+            except ValidationError as exc:
+                for e in exc.errors()[:1]:
+                    problem(path, e["msg"].removeprefix("Value error, "))
+        return built
+
+    preconditions = build_checks("preconditions", draft.preconditions, Precondition, page_url)
+    expected = build_checks("expected", draft.expected, ExpectedResult, "")
+
+    if problems:
+        return None, problems
+
+    try:
+        case = TestCase(
+            tc_id=tc_id,
+            title=draft.title.strip(),
+            purpose=(draft.purpose or "").strip(),
+            preconditions=preconditions,
+            steps=steps,
+            expected=expected,
+        )
+    except ValidationError as exc:
+        return None, [
+            {"tc_id": tc_id, "path": "cases", "message": e["msg"].removeprefix("Value error, ")}
+            for e in exc.errors()[:3]
+        ]
+    return case, []
+
+
+def apply_edit(
+    body: EditPlanRequest, tp_id: str, inspection: Inspection, latest: TestPlanContent
+) -> tuple[TestPlanContent | None, list[dict]]:
+    """The edited TestPlanContent, or the problems that block it. `inspection_id` and `goal` are
+    always copied from vN; tc_ids are resolved/assigned here, in request order."""
+    findings = {f.finding_id: f for f in inspection.findings}
+    known_ids = {c.tc_id for c in latest.cases}
+    next_number = max_case_number(tp_id) + 1
+    seen: set[str] = set()
+    problems: list[dict] = []
+    cases: list[TestCase] = []
+
+    for i, draft in enumerate(body.cases):
+        path = f"cases[{i}]"
+        if draft.tc_id is not None:
+            if draft.tc_id not in known_ids:
+                message = f"{draft.tc_id} is not a case of this plan"
+                problems.append({"tc_id": draft.tc_id, "path": path, "message": message})
+                continue
+            tc_id = draft.tc_id
+        else:
+            tc_id = f"tc_{next_number}"
+            next_number += 1
+        if tc_id in seen:
+            problems.append({"tc_id": tc_id, "path": path, "message": f"duplicate tc_id {tc_id}"})
+            continue
+        seen.add(tc_id)
+        case, case_problems = build_edit_case(draft, tc_id, inspection, findings)
+        if case_problems:
+            problems.extend(case_problems)
+        elif case is not None:
+            cases.append(case)
+
+    if problems:
+        return None, problems
+
+    try:
+        content = TestPlanContent(inspection_id=latest.inspection_id, goal=latest.goal, cases=cases)
+    except ValidationError as exc:
+        return None, [
+            {"tc_id": None, "path": "cases", "message": e["msg"].removeprefix("Value error, ")}
+            for e in exc.errors()[:5]
+        ]
+    return content, []
+
+
+# ---------------------------------------------------------------- clarification (Story 5.3)
+#
+# "Open assumptions" are every precondition/expected result of the latest version with
+# basis == assumption, in case order (preconditions before expected), excluding any {tc_id, path}
+# whose most recent clarification turn is a skip. Code always picks the first one -- never the
+# client, never the model. Answering an open assumption builds one EditPlanRequest internally and
+# calls apply_edit()/build_edit_case() above: it is not a second, narrower rewrite of that logic.
+
+_ITEM_PATH = re.compile(r"^(preconditions|expected)\[(\d+)\]$")
+
+
+@dataclass
+class OpenAssumption:
+    tc_id: str
+    path: str
+    item: Precondition | ExpectedResult
+
+
+def open_assumptions(content: TestPlanContent) -> list[OpenAssumption]:
+    """Every precondition/expected result with basis assumption, in case order."""
+    found: list[OpenAssumption] = []
+    for case in content.cases:
+        for i, p in enumerate(case.preconditions):
+            if p.basis is Basis.assumption:
+                found.append(OpenAssumption(case.tc_id, f"preconditions[{i}]", p))
+        for i, e in enumerate(case.expected):
+            if e.basis is Basis.assumption:
+                found.append(OpenAssumption(case.tc_id, f"expected[{i}]", e))
+    return found
+
+
+def _skipped_keys(turns: list[PlanClarificationTurn]) -> set[tuple[str, str]]:
+    """{tc_id, path} pairs whose most recent turn (last in the stored, oldest-first list) is a skip."""
+    latest: dict[tuple[str, str], bool] = {}
+    for turn in turns:
+        latest[(turn.tc_id, turn.path)] = turn.skipped
+    return {key for key, skipped in latest.items() if skipped}
+
+
+def next_open_assumption(content: TestPlanContent, turns: list[PlanClarificationTurn]) -> OpenAssumption | None:
+    """Code's deterministic pick: the first open assumption not excluded by a skipped turn."""
+    excluded = _skipped_keys(turns)
+    for item in open_assumptions(content):
+        if (item.tc_id, item.path) not in excluded:
+            return item
+    return None
+
+
+def resolve_item(content: TestPlanContent, tc_id: str, path: str) -> Precondition | ExpectedResult | None:
+    """The item a stored turn targets, or None when it no longer resolves in `content`
+    (the case was deleted, or the item was removed)."""
+    case = next((c for c in content.cases if c.tc_id == tc_id), None)
+    if case is None:
+        return None
+    m = _ITEM_PATH.match(path)
+    if not m:
+        return None
+    items = case.preconditions if m.group(1) == "preconditions" else case.expected
+    index = int(m.group(2))
+    return items[index] if 0 <= index < len(items) else None
+
+
+def clarification_path(tp_id: str) -> str:
+    return f"artifacts/test_plan/{tp_id}/clarification.json"
+
+
+def load_turns(tp_id: str) -> list[PlanClarificationTurn]:
+    """Every stored turn of this plan, oldest first."""
+    if not store.exists(clarification_path(tp_id)):
+        return []
+    data = store.read_json(clarification_path(tp_id))
+    return [PlanClarificationTurn.model_validate(t) for t in data.get("turns", [])]
+
+
+def add_turn(tp_id: str, question: str, item: OpenAssumption) -> PlanClarificationTurn:
+    """Persist a new, unanswered turn for the item code targeted. update_json's rev counter is
+    turn bookkeeping only, not a content version (not store.append_version)."""
+    turn = PlanClarificationTurn(
+        clr_id=new_id("clr"), tc_id=item.tc_id, path=item.path, target=item.item.target, question=question
+    )
+
+    def change(current: dict) -> dict:
+        turns = current.get("turns", [])
+        turns.append(turn.model_dump(mode="json"))
+        return {"turns": turns}
+
+    store.update_json(clarification_path(tp_id), change, expected_rev=None)
+    return turn
+
+
+def find_turn(tp_id: str, clr_id: str) -> PlanClarificationTurn | None:
+    return next((t for t in load_turns(tp_id) if t.clr_id == clr_id), None)
+
+
+def close_turn(tp_id: str, clr_id: str, *, answer: str | None, skipped: bool) -> PlanClarificationTurn:
+    """Mark a stored turn answered or skipped. The caller must have already checked it is still open."""
+    result: PlanClarificationTurn | None = None
+
+    def change(current: dict) -> dict:
+        nonlocal result
+        turns = current.get("turns", [])
+        for raw in turns:
+            if raw.get("clr_id") == clr_id:
+                turn = PlanClarificationTurn.model_validate(raw)
+                turn.answer = answer
+                turn.skipped = skipped
+                turn.answered_at = utc_now()
+                result = turn
+                raw.clear()
+                raw.update(turn.model_dump(mode="json"))
+                break
+        return {"turns": turns}
+
+    store.update_json(clarification_path(tp_id), change, expected_rev=None)
+    if result is None:
+        raise ValueError(f"clarification turn {clr_id} is not stored for {tp_id}")
+    return result
+
+
+def _to_edit_check(item: Precondition | ExpectedResult, model_cls: type) -> EditPrecondition:
+    return model_cls(
+        target=item.target,
+        description=item.description,
+        check=item.check,
+        attribute=item.attribute,
+        value=item.value,
+        basis=item.basis,
+    )
+
+
+def _to_edit_case(case: TestCase) -> EditTestCase:
+    """A latest-version TestCase as an EditTestCase, unchanged -- the reverse of build_edit_case."""
+    return EditTestCase(
+        tc_id=case.tc_id,
+        title=case.title,
+        purpose=case.purpose,
+        preconditions=[_to_edit_check(p, EditPrecondition) for p in case.preconditions],
+        steps=list(case.steps),
+        expected=[_to_edit_check(e, EditExpected) for e in case.expected],
+    )
+
+
+def build_answer_edit(content: TestPlanContent, tc_id: str, path: str, text: str) -> EditPlanRequest:
+    """One EditPlanRequest with the targeted item's description replaced by the tester's wording
+    and basis claimed as tester_confirmed; apply_edit() recomputes basis as usual, so holds_now()
+    proving it true still wins (upgrading it to observed).
+
+    Only `description` takes the tester's words -- `check`/`attribute`/`value` are left exactly as
+    the model proposed them. Overwriting `value` with free-text wording would be fine for a
+    checkless, free-text precondition, but would corrupt a value-bearing check (e.g. text_contains,
+    attribute_equals): the comparison value would become a sentence of prose instead of the string
+    actually being checked for.
+    """
+    m = _ITEM_PATH.match(path)
+    if not m:
+        raise ValueError(f"invalid clarification path: {path}")
+    kind, index = m.group(1), int(m.group(2))
+    cases = []
+    for case in content.cases:
+        edit_case = _to_edit_case(case)
+        if case.tc_id == tc_id:
+            items = edit_case.preconditions if kind == "preconditions" else edit_case.expected
+            items[index].description = text
+            items[index].basis = Basis.tester_confirmed
+        cases.append(edit_case)
+    return EditPlanRequest(cases=cases)

@@ -218,6 +218,23 @@ class ClarificationTurn(Model):
     answered_at: UtcDatetime | None = None
 
 
+class PlanClarificationTurn(Model):
+    """One turn of a test plan's clarification flow (Story 5.3), stored in
+    artifacts/test_plan/{tp_id}/clarification.json. Keyed by {tc_id, path} (the same addressing
+    5.2's edit problems use, e.g. "preconditions[0]", "expected[2]"), not by plan version, so a
+    turn survives later unrelated edits."""
+
+    clr_id: str
+    tc_id: str = Field(pattern=r"^tc_\d+$")
+    path: str = Field(pattern=r"^(preconditions|expected)\[\d+\]$")
+    target: FindingRef | None = None
+    question: str
+    answer: str | None = None
+    skipped: bool = False
+    asked_at: UtcDatetime = Field(default_factory=utc_now)
+    answered_at: UtcDatetime | None = None
+
+
 class Session(Model):
     """Stored in sessions/{ses}/session.json, owned by v1/session (AD-20)."""
 
@@ -476,7 +493,7 @@ class AssistantResponse(Model):
     inspection_id: str | None = None
     feature: str
     created_at: UtcDatetime = Field(default_factory=utc_now)
-    mode: Literal["summary", "clarification", "suggestions", "test_plan"] = "summary"
+    mode: Literal["summary", "clarification", "suggestions", "test_plan", "plan_clarification"] = "summary"
     sections: ResponseSections = Field(default_factory=ResponseSections)
     validation: ResponseValidation
     withheld_notice: str | None = Field(default=None, description="Shown when claims were blocked")

@@ -5,7 +5,7 @@ simpler draft: it cites Findings by finding_id and never sets `basis` or `tc_id`
 code adds those when the draft becomes plan content (plan.py).
 """
 
-from contracts import CheckKind, StepAction, TestPlanContent, VersionRef
+from contracts import Basis, CheckKind, FindingRef, StepAction, TestPlanContent, TestStep, VersionRef
 from contracts.models import Model, UtcDatetime
 from pydantic import Field
 
@@ -38,6 +38,14 @@ class TestPlanVersion(Model):
     restored_from: int | None = None
     content_sha256: str
     content: TestPlanContent
+
+
+class TestPlanEditResult(TestPlanVersion):
+    """Response of PUT /plans/{tp_id}: the stored version plus whether a new one was written."""
+
+    __test__ = False  # not a pytest class
+
+    changed: bool = Field(description="False when the edit matched vN byte-for-byte: vN is returned, nothing written")
 
 
 class TestPlanSummary(Model):
@@ -95,3 +103,76 @@ class DraftCase(Claim):
 
 class PlanDraft(Model):
     cases: list[DraftCase] = Field(min_length=1, max_length=MAX_CASES)
+
+
+# ---------------------------------------------------------------- edit request schema (Story 5.2)
+#
+# Backend-only: never stored as such and never part of contracts/. `basis` accepts the full
+# Basis enum here (so a client's `observed` claim parses); whether that claim is allowed is a
+# validation-layer rule (plan.py), not a schema rule -- `observed` is always code-recomputed.
+
+
+class EditPrecondition(Model):
+    target: FindingRef | None = None
+    description: str | None = None
+    check: CheckKind | None = None
+    attribute: str | None = None
+    value: str | None = None
+    basis: Basis = Basis.assumption
+
+
+class EditExpected(EditPrecondition):
+    """Same shape as EditPrecondition; ExpectedResult's `check` is required, enforced on build."""
+
+
+class EditTestCase(Model):
+    tc_id: str | None = Field(
+        default=None, pattern=r"^tc_\d+$", description="Cite an id from vN to keep it; omit for a new case"
+    )
+    title: str = ""
+    purpose: str = ""
+    preconditions: list[EditPrecondition] = Field(default_factory=list)
+    steps: list[TestStep] = Field(default_factory=list)
+    expected: list[EditExpected] = Field(default_factory=list)
+
+
+class EditPlanRequest(Model):
+    """Body of PUT /plans/{tp_id}: the whole edited plan content, replacing vN's cases."""
+
+    cases: list[EditTestCase] = Field(min_length=1)
+
+
+# ---------------------------------------------------------------- clarification (Story 5.3)
+#
+# One assumption clarified per /clarify call; code (plan.py) picks it, never the client or
+# the model. The model only phrases the question, reusing utils/agent_loop the same way
+# v1/assistant's clarification does, but scoped to the whole Inspection (AD-11 widened rule).
+
+
+class PlanQuestion(Claim):
+    """A clarification question about one targeted assumption of a test plan."""
+
+
+class PlanClarificationOutput(Model):
+    observed: list[Claim] = Field(default_factory=list, description="Grounded facts that motivate the question")
+    questions: list[PlanQuestion] = Field(default_factory=list, description="Exactly one question about the item")
+
+
+class ClarifyResponseRequest(Model):
+    """Body of POST /plans/{tp_id}/clarification: store the question of a validated response as a new turn."""
+
+    response_id: str
+
+
+class ClarificationAnswerRequest(Model):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+# ---------------------------------------------------------------- approval (Story 5.4)
+
+
+class ApprovePlanRequest(Model):
+    """Body of POST /plans/{tp_id}/approve: the exact version and hash the tester reviewed."""
+
+    version: int = Field(ge=1)
+    content_sha256: str

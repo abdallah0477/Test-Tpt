@@ -7,6 +7,7 @@ Four write modes, each atomic (temp file, fsync, rename/link) and locked per pat
     update_json(path, fn, expected_rev)    increments `rev`; stale rev -> ConflictError (HTTP 409)
     append_jsonl(path, record)             appends one JSON line
     append_version(kind, id, content, ...) writes artifacts/{kind}/{id}/v{n}.json
+                                            (optional expected_version: per-version optimistic concurrency)
 
 Path owners (only writer) — keep this table in sync with the spine (AD-4):
     sessions/{ses}/session.json            v1/session         update_json
@@ -14,6 +15,7 @@ Path owners (only writer) — keep this table in sync with the spine (AD-4):
     sessions/{ses}/responses/{resp}.json   utils/agent_loop   write_once
     inspections/{ins}/inspection.json+blobs v1/inspection     write_once
     artifacts/{test_plan,test_code,repair}/{id}/v{n}.json     append_version
+    artifacts/test_plan/{tp_id}/clarification.json  v1/test_design  update_json
     runs/{run}/run.json + blobs            v1/execution       write_once
     runs/{run}/feedback.jsonl              v1/execution       append_jsonl
     usage/model_calls.jsonl                utils/model_client append_jsonl
@@ -234,18 +236,29 @@ def append_version(
     created_by: str,
     derived_from: list[VersionRef] | None = None,
     restored_from: int | None = None,
+    expected_version: int | None = None,
 ) -> VersionEnvelope:
     """Write the next version of an artifact (AD-5).
 
     The store alone assigns `version` (n+1, under the lock, exclusive create) and
     computes `content_sha256` from the canonical JSON of `content` only.
+
+    `expected_version`, when given, is optimistic concurrency keyed on the version
+    number instead of a `rev` counter: under the same per-directory lock used to
+    assign `n`, it is compared to the artifact's true latest version; a mismatch
+    raises ConflictError (mapped to HTTP 409 by a feature's own error code) and
+    nothing is written. Story 5.1's call site passes nothing, so it is unaffected.
     """
     if kind not in VERSION_KINDS:
         raise ValueError(f"unknown artifact kind: {kind!r}")
     content = _to_jsonable(content)
-    directory = resolve(f"artifacts/{kind}/{id}")
+    path = f"artifacts/{kind}/{id}"
+    directory = resolve(path)
     with _lock(directory):
-        n = (_version_numbers(directory) or [0])[-1] + 1
+        current = (_version_numbers(directory) or [0])[-1]
+        if expected_version is not None and expected_version != current:
+            raise ConflictError(path, expected_version, current)
+        n = current + 1
         while True:
             envelope = VersionEnvelope(
                 kind=kind,

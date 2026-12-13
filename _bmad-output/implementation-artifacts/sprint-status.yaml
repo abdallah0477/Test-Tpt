@@ -1,0 +1,77 @@
+# STATUS DEFINITIONS:
+# ==================
+# Epic Status:
+#   - backlog: Epic not yet started
+#   - in-progress: Epic actively being worked on
+#   - done: All stories in epic completed
+
+# Story Status:
+#   - backlog: Story only exists in epic file
+#   - ready-for-dev: Story file created, ready for development
+#   - in-progress: Developer actively working on implementation
+#   - review: Implementation complete, ready for review
+#   - done: Story completed
+
+# Retrospective Status:
+#   - optional: Can be completed but not required
+#   - done: Retrospective has been completed
+
+# Action Item Status:
+#   - open: Committed during a retrospective, not yet addressed
+#   - in-progress: Actively being worked on
+#   - done: Completed
+
+# WORKFLOW NOTES:
+# ===============
+# - Epic transitions to 'in-progress' automatically when its first story starts (via build's sprint sync)
+# - Stories can be worked in parallel if team capacity allows
+# - Developer typically creates the next story after the previous one is 'done' to incorporate learnings
+# - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
+# - Retrospective appends its action items to action_items; the status view surfaces open ones
+generated: 12-09-2026 16:25
+last_updated: '2026-12-13'
+project: Test-Tpt
+project_key: NOKEY
+tracking_system: file-system
+story_location: _bmad-output/implementation-artifacts
+development_status:
+  epic-1: backlog
+  1-1-one-command-project-skeleton-with-shared-contracts-and-stora: backlog
+  1-2-isolated-runner-container-with-a-visible-browser: backlog
+  1-3-frontend-shell-with-live-browser-view-and-typed-api-client: backlog
+  1-4-start-an-inspection-from-a-url: backlog
+  1-5-extract-interactive-elements-as-findings: backlog
+  1-6-ranked-verified-locator-candidates: backlog
+  1-7-persist-reopen-and-export-inspections: backlog
+  1-8-linked-numbered-screenshot-and-findings-table: backlog
+  1-9-finding-detail-panel: backlog
+  1-10-distinct-failure-states-with-retry: backlog
+  1-11-manual-login-then-re-inspect-in-the-same-session: backlog
+  epic-1-retrospective: optional
+
+  epic-2: backlog
+  2-1-testing-goal-with-history: backlog
+  2-2-select-findings-into-scope-with-colour-pairing: backlog
+  2-3-combinable-group-filters: backlog
+  epic-2-retrospective: optional
+
+  epic-3: backlog
+  3-1-model-client-with-role-config-warm-up-and-usage-records: backlog
+  3-2-agent-loop-schema-output-validate-retry-block: backlog
+  3-3-grounded-scope-summary-with-sections-and-evidence-links: backlog
+  3-4-context-aware-clarification-conversation-with-computed-confi: backlog
+  3-5-usage-badge-and-usage-json-export: backlog
+  epic-3-retrospective: optional
+
+  epic-4: backlog
+  4-1-model-benchmark-on-real-inspection-data: backlog
+  4-2-setup-documentation-and-phase-1-submission-package: backlog
+  epic-4-retrospective: optional
+
+  epic-5: done
+  5-1-grounded-test-plan-draft-stored-as-version-1: done
+  5-2-edit-test-cases-every-edit-is-a-new-version: done
+  5-3-clarify-expected-behaviour-during-test-design: done
+  5-4-approve-one-exact-plan-version-g1: done
+  5-5-test-plan-panel-in-the-ui: done
+  epic-5-retrospective: optional

@@ -2,11 +2,18 @@
 // panel) -> validate -> verify on page -> swap locators -> approve (G2). The code itself is
 // read-only, and only the latest version can be acted on. Live results are shown per page: a page
 // that loading its address doesn't reproduce is opened by hand and verified as the current page.
-// The Run panel (Story 7.5) is rendered directly below, for the version shown here.
-import { useState } from 'react'
+// The Maintenance panel (Story 8.6) follows, for the latest version, then the Run panel (Story 7.5)
+// for the version shown here. Findings of the code's own pages resolve too: a repaired version's
+// members point at the rescans, which are not pages of the plan. "History" opens the code's versions
+// in place (Story 9.4).
+import { useRef, useState } from 'react'
 import type { TestPlanVersion, ValidationProblem, ValidationRecord } from '../../api/types'
 import { AssistantProgress } from '../assistant/AssistantProgress'
+import { FindingLinks } from '../assistant/findingLinks'
+import { useLinkedPages } from '../assistant/useLinkedPages'
+import { MaintenancePanel } from '../maintenance/MaintenancePanel'
 import { RunPanel, type RunPanelProps } from '../execution/RunPanel'
+import { HistoryPanel } from '../versions/HistoryPanel'
 import { CodeFiles, type LineFocus } from './CodeFiles'
 import { MembersTable } from './MembersTable'
 import { PageChecks } from './PageChecks'
@@ -34,8 +41,17 @@ export function CodePanel({ tpId, plan, startClarify, planEditing, onEditPlan }:
   const [expanded, setExpanded] = useState(false)
   const [activePath, setActivePath] = useState<string | null>(null)
   const [focus, setFocus] = useState<(LineFocus & { version: number }) | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false) // Story 9.4
+  const panelRef = useRef<HTMLElement>(null)
 
   const shown = code.shown
+  const links = useLinkedPages(
+    (shown?.content.page_objects ?? []).flatMap((page, index) => [
+      { inspectionId: page.inspection_id ?? shown!.content.inspection_id, page: index + 1 },
+      // a broken member may still cite the Inspection the page had before the repair
+      ...(page.members ?? []).map((m) => ({ inspectionId: m.finding.inspection_id, page: index + 1 })),
+    ]),
+  )
   const staticRecord = code.records?.static ?? null
   const liveRecord = code.records?.live ?? null
   const problems = [
@@ -50,9 +66,18 @@ export function CodePanel({ tpId, plan, startClarify, planEditing, onEditPlan }:
     setFocus({ path: problem.file, line: problem.line ?? null, version: shown.version })
   }
 
+  function openVersion(version: number) {
+    code.setViewedVersion(version)
+    panelRef.current?.scrollIntoView?.({ block: 'start' })
+  }
+
   return (
-    <>
-      <section className={expanded ? 'code-panel code-panel-expanded' : 'code-panel'} aria-labelledby="code-panel-title">
+    <FindingLinks.Provider value={links}>
+      <section
+        className={expanded ? 'code-panel code-panel-expanded' : 'code-panel'}
+        aria-labelledby="code-panel-title"
+        ref={panelRef}
+      >
         <div className="test-plan-head">
           <h2 id="code-panel-title" className="section-title">
             Code
@@ -74,6 +99,16 @@ export function CodePanel({ tpId, plan, startClarify, planEditing, onEditPlan }:
               </select>
             </label>
           )}
+          {code.latest && (
+            <button
+              type="button"
+              className="btn btn-small"
+              aria-expanded={historyOpen}
+              onClick={() => setHistoryOpen(!historyOpen)}
+            >
+              History
+            </button>
+          )}
           {shown && (
             <button type="button" className="btn btn-small" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
               Expand
@@ -88,6 +123,16 @@ export function CodePanel({ tpId, plan, startClarify, planEditing, onEditPlan }:
             {code.generating ? 'Generating…' : 'Generate code'}
           </button>
         </div>
+
+        {historyOpen && code.latest && (
+          <HistoryPanel
+            kind="test_code"
+            id={code.latest.code_id}
+            refreshKey={`${code.latest.version}:${code.latest.approved}`}
+            onRestored={() => code.reload()}
+            onConflict={() => void code.reload()}
+          />
+        )}
 
         {!plan.approved && (
           <p className="muted">Approve version {plan.version} of the test plan (G1) to generate code from it.</p>
@@ -210,6 +255,14 @@ export function CodePanel({ tpId, plan, startClarify, planEditing, onEditPlan }:
           </>
         )}
       </section>
+      {code.latest && (
+        <MaintenancePanel
+          key={`${code.latest.code_id}:${code.latest.version}`}
+          code={code.latest}
+          onApplied={() => void code.reload()}
+          onOpenVersion={openVersion}
+        />
+      )}
       {shown && (
         <RunPanel
           plan={plan}
@@ -220,6 +273,6 @@ export function CodePanel({ tpId, plan, startClarify, planEditing, onEditPlan }:
           onEditPlan={onEditPlan}
         />
       )}
-    </>
+    </FindingLinks.Provider>
   )
 }

@@ -177,11 +177,19 @@ def _require_execution_rerun(session_id: str, code_id: str, version: int, runs: 
         raise GateError("execution.rerun", f"test_code {code_id} version {version} has no unused rerun (G4) approval")
 
 
-def _phase2(action: str, preconditions: str) -> Callable[..., None]:
-    def check(*_args, **_kwargs) -> None:
-        raise GateNotImplementedError(action, f"not available yet (needs: {preconditions})")
-
-    return check
+def _require_maintenance_apply(session_id: str, rep_id: str, version: int) -> None:
+    """G5 on exactly this repair version and its stored hash (Story 8.5)."""
+    try:
+        envelope = store.read_version("repair", rep_id, version)
+    except store.NotFoundError as exc:
+        raise GateError("maintenance.apply", f"repair {rep_id} has no version {version}") from exc
+    name = f"repair {rep_id} version {version}"
+    if envelope.session_id != session_id:
+        raise GateError("maintenance.apply", f"{name} belongs to another session")
+    if content_sha256(envelope.content) != envelope.content_sha256:
+        raise GateError("maintenance.apply", f"{name} no longer matches its hash")
+    if not approved_version(session_id, Gate.G5, envelope):
+        raise GateError("maintenance.apply", f"{name} has no repair (G5) approval in session {session_id}")
 
 
 REQUIREMENTS: dict[str, Callable[..., None]] = {
@@ -189,7 +197,7 @@ REQUIREMENTS: dict[str, Callable[..., None]] = {
     "codegen.generate": _require_codegen_generate,
     "execution.run": _require_execution_run,
     "execution.rerun": _require_execution_rerun,
-    "maintenance.apply": _phase2("maintenance.apply", "G5 on that repair version"),
+    "maintenance.apply": _require_maintenance_apply,
 }
 
 

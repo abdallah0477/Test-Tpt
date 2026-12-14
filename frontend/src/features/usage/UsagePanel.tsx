@@ -1,9 +1,10 @@
 import { errorMessage } from '../../api/client'
 import { usageExportUrl, useSessionUsage } from '../../api/usage'
 import { Icon } from '../../shell/Icon'
-import { formatSeconds, formatTokens, plural } from './usageFormat'
+import { averagePage, averageText, formatSeconds, formatTokens, plural } from './usageFormat'
 
-/** Session model usage totals and the "Export usage" download (Story 3.5). */
+/** Session model usage totals, the average model response time for the session and per page
+ * (Story 9.3: fresh calls only, reused calls counted separately), and the "Export usage" download. */
 export function UsagePanel({ sessionId }: { sessionId: string | null }) {
   const usage = useSessionUsage(sessionId)
   return (
@@ -37,6 +38,24 @@ export function UsagePanel({ sessionId }: { sessionId: string | null }) {
               <dd>{usage.data.responses.length}</dd>
             </div>
           </dl>
+          {usage.data.averages && (
+            <div className="usage-averages">
+              <h3>Average model response time</h3>
+              <p>
+                Session: <span className="usage-average">{averageText(usage.data.averages.session)}</span>
+              </p>
+              {usage.data.averages.pages.length > 0 && (
+                <ul className="usage-pages" aria-label="Average per page">
+                  {usage.data.averages.pages.map((page) => (
+                    <li key={page.inspection_id ?? 'none'}>
+                      <span className="usage-page-url">{averagePage(page)}</span>
+                      <span className="usage-average">{averageText(page)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           <a className="btn btn-small" href={usageExportUrl(sessionId)} download>
             <Icon name="download" /> Export usage
           </a>

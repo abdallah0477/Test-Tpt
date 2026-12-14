@@ -9,7 +9,8 @@ Pages are checked one at a time, in the Session's inspection context, each with 
 
 Each run appends one record of kind `live` to validation.jsonl. It carries every page's latest
 result for the same content hash and passes only when all pages have been checked and every member
-matched exactly one element. Every failure (missing G0, unreachable page, timeout, Runner trouble)
+matched exactly one element. Broken members (Story 8.5) are not sent; the record carries a warning
+for each instead. Every failure (missing G0, unreachable page, timeout, Runner trouble)
 is recorded with its reason. Checks with no element target have no member, so there is nothing to
 count for them (AD-13).
 
@@ -112,6 +113,7 @@ def _append(
         kind="live",
         passed=not problems,
         problems=problems,
+        warnings=validate.broken_warnings(content, "live"),
         counts=[c for counts in counted for c in counts] if counted else None,
         final_url=next((p.final_url for p in reversed(checked) if p.final_url), None),
         browser_ms=sum(times) if times else None,  # this run's browser time
@@ -163,12 +165,12 @@ def _count_problems(
             member=m.name,
         )
         for m in po.members
-        if found[m.name] != 1
+        if not m.broken and found[m.name] != 1
     ]
 
 
 def _members(po: PageObject) -> list[LocatorToCheck]:
-    return [LocatorToCheck(member=m.name, strategy=m.strategy, args=m.args) for m in po.members]
+    return [LocatorToCheck(member=m.name, strategy=m.strategy, args=m.args) for m in po.members if not m.broken]
 
 
 def _origin(url: str | None) -> str | None:

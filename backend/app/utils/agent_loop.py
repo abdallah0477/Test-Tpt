@@ -40,6 +40,7 @@ from contracts import (
     FindingRef,
     Inspection,
     ResponseItem,
+    ResponseMode,
     ResponseSections,
     ResponseValidation,
     ValidationOutcome,
@@ -362,9 +363,7 @@ async def run(
     *,
     session_id: str,
     role: Literal["assistant", "codegen"] = "assistant",
-    mode: Literal[
-        "summary", "clarification", "suggestions", "test_plan", "plan_clarification", "plan_revision"
-    ] = "summary",
+    mode: ResponseMode = "summary",
     check: Check | None = None,
     preface: dict[str, list[ResponseItem]] | None = None,
     response_id: str | None = None,

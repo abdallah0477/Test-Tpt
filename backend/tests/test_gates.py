@@ -52,10 +52,35 @@ def test_record_rejects_wrong_target():
         gates.record("G0", "ses_1", origin="not a url")
 
 
-@pytest.mark.parametrize("action", ["maintenance.apply"])
-def test_phase2_actions_fail_closed(action):
-    with pytest.raises(gates.GateNotImplementedError):
-        gates.require(action, "ses_1")
+REP = "rep_01JD0000000000000000000001"
+
+
+def test_maintenance_apply_needs_g5_on_that_exact_repair_version():
+    first = store.append_version("repair", REP, {"n": 1}, session_id="ses_1", created_by="maintenance")
+    second = store.append_version("repair", REP, {"n": 2}, session_id="ses_1", created_by="tester")
+
+    def target(envelope):
+        return VersionRef(kind="repair", id=REP, version=envelope.version)
+
+    with pytest.raises(gates.GateError) as exc:  # no approval at all
+        gates.require("maintenance.apply", "ses_1", REP, 2)
+    assert not isinstance(exc.value, gates.GateNotImplementedError)
+    gates.record("G5", "ses_1", target=target(first), content_sha256=first.content_sha256)
+    with pytest.raises(gates.GateError):  # only another version is approved
+        gates.require("maintenance.apply", "ses_1", REP, 2)
+    gates.record("G5", "ses_1", target=target(second), content_sha256=first.content_sha256)
+    with pytest.raises(gates.GateError):  # the right version, another hash
+        gates.require("maintenance.apply", "ses_1", REP, 2)
+    gates.record("G2", "ses_1", target=target(second), content_sha256=second.content_sha256)
+    with pytest.raises(gates.GateError):  # another gate
+        gates.require("maintenance.apply", "ses_1", REP, 2)
+    gates.record("G5", "ses_1", target=target(second), content_sha256=second.content_sha256)
+    gates.require("maintenance.apply", "ses_1", REP, 2)
+    gates.require("maintenance.apply", "ses_1", REP, 1)
+    with pytest.raises(gates.GateError):  # another session
+        gates.require("maintenance.apply", "ses_2", REP, 2)
+    with pytest.raises(gates.GateError):  # an unknown version
+        gates.require("maintenance.apply", "ses_1", REP, 3)
 
 
 def test_unknown_action_fails_closed():

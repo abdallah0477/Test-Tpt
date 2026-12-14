@@ -468,3 +468,51 @@ def test_member_swapped_is_omitted_from_json_when_false():
     swapped = Member.model_validate({**stored, "swapped": True})
     assert swapped.model_dump(mode="json") == {**stored, "swapped": True}
     assert Member.model_validate_json(swapped.model_dump_json()) == swapped
+
+
+def _repair_member(status="ambiguous", **extra):
+    from contracts import RepairMember
+
+    ref = {"inspection_id": "ins_new", "finding_id": "f_002"}
+    data = {
+        "name": "remember_me_checkbox",
+        "page": "LoginPage",
+        "status": status,
+        "old_finding": {"inspection_id": "ins_old", "finding_id": "f_003"},
+        "old_locator": {"strategy": "label", "args": {"text": "Remember me", "exact": True}},
+        "candidates": [
+            {
+                "finding": ref,
+                "score": 0.7,
+                "locator": locator("label", {"text": "Remember me always", "exact": True}).model_dump(),
+            },
+            {"finding": {"inspection_id": "ins_new", "finding_id": "f_003"}, "score": 0.6},
+        ],
+        **extra,
+    }
+    return RepairMember.model_validate(data), ref
+
+
+def test_repair_answer_rules():
+    member, ref = _repair_member()
+    assert member.answer is None and member.resolution() is None
+    picked, _ = _repair_member(
+        answer={"choice": ref, "locator": {"strategy": "label", "args": {"text": "Remember me always", "exact": True}}}
+    )
+    assert picked.resolution().finding == FindingRef.model_validate(ref)
+    assert picked.status == "ambiguous" and picked.chosen is None
+    for choice in ("none", "skip"):
+        assert _repair_member(answer={"choice": choice})[0].resolution() is None
+    css = {"strategy": "css", "args": {"selector": "#x"}}
+    bad = [
+        {"choice": ref},  # a candidate needs its locator
+        {"choice": "none", "locator": css},
+        {"choice": ref, "locator": css},  # not its locator
+        {"choice": {"inspection_id": "ins_new", "finding_id": "f_003"}, "locator": css},  # no unique locator
+        {"choice": {"inspection_id": "ins_new", "finding_id": "f_009"}, "locator": css},  # not a candidate
+    ]
+    for answer in bad:
+        with pytest.raises(ValidationError):
+            _repair_member(answer=answer)
+    with pytest.raises(ValidationError):  # missing takes no answer
+        _repair_member(status="missing", answer={"choice": "none"})

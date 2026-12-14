@@ -9,7 +9,8 @@ importing or executing it. Every check runs (no early stop); each finding is a p
     3. allowlist  imports only re / pytest / playwright.sync_api / pages.<generated page module>; no forbidden
                   names (os, subprocess, eval, ...) and no dunder names or attributes
     4. locator    each member's (strategy, args) is a candidate of its Finding in the source
-                  Inspection (its own page's, Story 6.8) with match_count == 1
+                  Inspection (its own page's, Story 6.8) with match_count == 1; a broken member
+                  (Story 8.5) is skipped with a warning, never a problem
 
 The record is appended to artifacts/test_code/{code_id}/validation.jsonl; v1/codegen is its
 only writer (AD-4).
@@ -29,7 +30,7 @@ from app.utils.validation import latest_record, validation_path
 
 RUFF_TIMEOUT_S = 30
 ALLOWED_IMPORTS = frozenset({"re", "pytest", "playwright.sync_api"})
-__all__ = ["latest_record", "member_line", "run_checks", "validate", "validation_path"]
+__all__ = ["broken_warnings", "latest_record", "member_line", "run_checks", "validate", "validation_path"]
 FORBIDDEN_NAMES = frozenset(
     {
         "os",
@@ -188,8 +189,9 @@ def member_line(page_text: str, name: str) -> int | None:
 
 def check_locators(content: TestCodeContent, *inspections: Inspection) -> list[ValidationProblem]:
     """Each member's (strategy, args) must be a stored candidate, with match_count == 1, of its Finding
-    in its own page's Inspection."""
-    stored = {page.inspection_id: {f.finding_id: f for f in page.findings} for page in inspections}
+    (found by the member's own FindingRef), which must be on the member's own page. Broken members are
+    left to `broken_warnings`."""
+    stored = {(page.inspection_id, f.finding_id): f for page in inspections for f in page.findings}
     files = render_code(content)
     problems = []
     for po in content.page_objects:
@@ -197,10 +199,12 @@ def check_locators(content: TestCodeContent, *inspections: Inspection) -> list[V
         page_text = files.get(path, "")
         inspection_id = content.inspection_id_of(po)
         for m in po.members:
+            if m.broken:
+                continue
             fid = m.finding.finding_id
             line = member_line(page_text, m.name)
             own = m.finding.inspection_id == inspection_id
-            finding = stored.get(inspection_id, {}).get(fid) if own else None
+            finding = stored.get((m.finding.inspection_id, fid)) if own else None
             if finding is None:
                 message = f"Finding {fid} is not in Inspection {inspection_id}"
             else:
@@ -214,6 +218,24 @@ def check_locators(content: TestCodeContent, *inspections: Inspection) -> list[V
                     continue
             problems.append(_problem(path, line, "locator", message, member=m.name))
     return problems
+
+
+def broken_warnings(content: TestCodeContent, check: str) -> list[ValidationProblem]:
+    """One `broken_member` warning per member an applied repair found no replacement for (Story 8.5)."""
+    files = render_code(content)
+    return [
+        _problem(
+            f"pages/{po.module}.py",
+            member_line(files.get(f"pages/{po.module}.py", ""), m.name),
+            "broken_member",
+            f"{m.name} was not found on the changed page, so the {check} check skipped it; the tests using it "
+            "fail until the plan is edited",
+            member=m.name,
+        )
+        for po in content.page_objects
+        for m in po.members
+        if m.broken
+    ]
 
 
 # ---------------------------------------------------------------- the record
@@ -249,6 +271,7 @@ def validate(code_id: str, envelope: VersionEnvelope, *inspections: Inspection) 
         kind="static",
         passed=not problems,
         problems=problems,
+        warnings=broken_warnings(content, "static"),
     )
     store.append_jsonl(validation_path(code_id), record.model_dump(mode="json"))
     return record

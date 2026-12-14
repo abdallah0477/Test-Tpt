@@ -57,6 +57,7 @@ from app.utils.code_render import unrenderable
 from app.utils.config import get_config
 from app.utils.errors import ApiError
 from app.utils.events import event_response
+from app.utils.versioning import parse_if_match
 from app.v1.test_design import plan, prompts, revise
 from app.v1.test_design.schemas import (
     ApprovePlanRequest,
@@ -283,16 +284,6 @@ def get_plan(tp_id: str, version: int | None = Query(default=None, ge=1)) -> Tes
     return _version(tp_id, version)
 
 
-def _parse_if_match(if_match: str | None) -> int:
-    """`If-Match: <version>` (quotes and W/ allowed): the version this edit was based on."""
-    if if_match is None:
-        raise ApiError(428, "if_match_required", "send If-Match: <version> from the plan version you edited")
-    raw = if_match.strip().removeprefix("W/").strip('"')
-    if not raw.isdigit():
-        raise ApiError(400, "invalid_if_match", "If-Match must be the plan version, e.g. If-Match: 3")
-    return int(raw)
-
-
 @router.put("/plans/{tp_id}", response_model=TestPlanEditResult)
 def edit_plan(tp_id: str, body: EditPlanRequest, if_match: str | None = Header(default=None)) -> TestPlanEditResult:
     """Whole-content replace: add/remove/reorder/reword are all this one operation.
@@ -301,7 +292,7 @@ def edit_plan(tp_id: str, body: EditPlanRequest, if_match: str | None = Header(d
     concurrency keyed on the version number. Identical content is a no-op (200,
     `changed: false`, nothing written).
     """
-    expected_version = _parse_if_match(if_match)
+    expected_version = parse_if_match(if_match, "plan", "edited")
     stored = _version(tp_id)
     if expected_version != stored.version:
         raise ApiError(
@@ -653,7 +644,7 @@ def _proposal(tp_id: str, response_id: str) -> PlanProposal:
 @router.post("/plans/{tp_id}/proposals/{response_id}/accept", response_model=TestPlanEditResult)
 def accept_proposal(tp_id: str, response_id: str, if_match: str | None = Header(default=None)) -> TestPlanEditResult:
     """Save the proposed case as a new plan version, which needs G1 again."""
-    expected_version = _parse_if_match(if_match)
+    expected_version = parse_if_match(if_match, "plan", "edited")
     stored = _version(tp_id)
     if expected_version != stored.version:
         raise ApiError(409, "version_conflict", "the plan changed", {"latest_version": stored.version})

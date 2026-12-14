@@ -2,7 +2,8 @@
 title: 'Ask the tester about ambiguous matches'
 type: 'feature'
 created: '2026-12-14'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'NO_VCS'
 route: 'dispatch'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.md']
@@ -49,14 +50,23 @@ context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.m
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `contracts/src/contracts/models.py` -- answer field on the repair member.
-- [ ] `backend/app/v1/maintenance/{routes,schemas,compare}.py` -- answers route and unrepaired/affected summary.
-- [ ] `backend/tests/test_maintenance.py` -- matrix rows.
+- [x] `contracts/src/contracts/models.py` -- answer field on the repair member.
+- [x] `backend/app/v1/maintenance/{routes,schemas,compare}.py` -- answers route and unrepaired/affected summary.
+- [x] `backend/tests/test_maintenance.py` -- matrix rows.
 
 **Acceptance Criteria:**
 - Given an unanswered ambiguous member, then the repair names it and its tests as still affected.
 
 ## Implementation Notes
+
+- `RepairMember.answer: RepairAnswer | None` (`choice`: FindingRef | "none" | "skip"; `locator`: the chosen candidate's unique locator). `contracts.models.answer_problem()` holds the choice rules; the model validator re-checks them. `RepairMember.resolution()` is what the member points at once answers count (for 8.5).
+- `changed` members: "none" or their own matched candidate (to take a "none" back); "skip" and other elements are `bad_choice`. `unchanged`/`missing` members are `bad_choice` too.
+- New version: 201, `created_by` "tester", `derived_from` = previous repair version + the code/Inspection refs. Same answer again: 200 with the latest version. Refusal order: 428/400 If-Match, 404 `repair_not_found`, 409 `version_conflict` (`details.latest_version`), 404 `member_not_found` / 422 `member_name_ambiguous`, 422 `bad_choice`.
+- `RepairVersion.unrepaired` (response only): `{member "Page.name", status, answer, affected}` per member whose `resolution()` is None (includes `missing`).
+- `_parse_if_match`/`_version_conflict` moved to `app/utils/versioning.py`; codegen and test_design use it (messages unchanged).
+- Not done here: refusing answers once a repair is applied is left to 8.5 (no apply exists yet). A new rescan of the same code version appends a fresh, unanswered comparison. Frontend types are not regenerated (8.6).
+
+- Verified 2026-12-14 natively on macOS (Docker not installed yet): backend 491 passed, 2 skipped; contracts 39 passed; ruff clean.
 
 ## Spec Change Log
 

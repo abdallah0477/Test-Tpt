@@ -35,6 +35,9 @@ export function useCurrentInspection(sessionId: string | null) {
       }
     },
     enabled: sessionId !== null,
+    // only the app's own inspection jobs move the view (they invalidate this query): a rescan made by
+    // the Maintenance panel must not switch the workspace when the window regains focus (Story 8.6)
+    refetchOnWindowFocus: false,
   })
 }
 

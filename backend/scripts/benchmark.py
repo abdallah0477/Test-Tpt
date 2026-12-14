@@ -405,16 +405,16 @@ def render_markdown(results: dict) -> str:
 
 TEMPLATE = """# Resources and model benchmark
 
-Measured on the team laptop. Regenerate the results section with
+Measured on the team's final machine (Apple M5 MacBook). Regenerate the results section with
 `cd backend && uv run python scripts/benchmark.py` (it rewrites only the part between the markers).
 
 ## Hardware and runtime
 
 | Item | Value |
 |---|---|
-| GPU | NVIDIA RTX 3060 Laptop, 6 GB VRAM |
-| CPU | Intel Core i7-11800H |
-| RAM | 14 GB |
+| GPU | Apple M5 integrated GPU (Metal); the model runs 100% on the GPU (`ollama ps`) |
+| CPU | Apple M5, 10 cores (4 performance, 6 efficiency) |
+| RAM | 24 GB unified memory, shared by CPU and GPU |
 | Model runtime | Ollama {ollama} (native on the host, one model loaded at a time, `OLLAMA_NUM_PARALLEL=1`) |
 | Default model | `qwen3:4b-instruct-2507-q4_K_M` (Q4_K_M, ~2.5 GB), think=false |
 | Context | num_ctx 8192, num_predict 1536 reserved for output |
@@ -422,7 +422,7 @@ Measured on the team laptop. Regenerate the results section with
 
 ## Practical limits
 
-- One model fits in VRAM at a time; switching models costs a cold load (see the table). Keep both roles on
+- One model is loaded at a time; switching models costs a cold load (see the table). Keep both roles on
   the same model in Phase 1.
 - Prompts are budgeted to num_ctx 8192 minus 1536 output tokens; Findings in Scope come first, so very large
   Scopes (roughly 60+ condensed Findings) get truncated with a note in the prompt.
@@ -479,7 +479,7 @@ async def main_async(args) -> None:
     config = get_config()
     results = {
         "run_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "host": {"gpu": "RTX 3060 Laptop 6GB", "cpu": "i7-11800H", "ram_gb": 14, "os": platform.platform()},
+        "host": {"gpu": "Apple M5 (Metal)", "cpu": "Apple M5, 10 cores", "ram_gb": 24, "os": platform.platform()},
         "ollama_version": model_client.status().version,
         "num_ctx": config.models.assistant.num_ctx,
         "num_predict": config.models.assistant.num_predict,

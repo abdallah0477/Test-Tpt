@@ -1,15 +1,15 @@
 # Resources and model benchmark
 
-Measured on the team laptop. Regenerate the results section with
+Measured on the team's final machine (Apple M5 MacBook). Regenerate the results section with
 `cd backend && uv run python scripts/benchmark.py` (it rewrites only the part between the markers).
 
 ## Hardware and runtime
 
 | Item | Value |
 |---|---|
-| GPU | NVIDIA RTX 3060 Laptop, 6 GB VRAM |
-| CPU | Intel Core i7-11800H |
-| RAM | 14 GB |
+| GPU | Apple M5 integrated GPU (Metal); the model runs 100% on the GPU (`ollama ps`) |
+| CPU | Apple M5, 10 cores (4 performance, 6 efficiency) |
+| RAM | 24 GB unified memory, shared by CPU and GPU |
 | Model runtime | Ollama 0.40.16 (native on the host, one model loaded at a time, `OLLAMA_NUM_PARALLEL=1`) |
 | Default model | `qwen3:4b-instruct-2507-q4_K_M` (Q4_K_M, ~2.5 GB), think=false |
 | Context | num_ctx 8192, num_predict 1536 reserved for output |
@@ -17,7 +17,7 @@ Measured on the team laptop. Regenerate the results section with
 
 ## Practical limits
 
-- One model fits in VRAM at a time; switching models costs a cold load (see the table). Keep both roles on
+- One model is loaded at a time; switching models costs a cold load (see the table). Keep both roles on
   the same model in Phase 1.
 - Prompts are budgeted to num_ctx 8192 minus 1536 output tokens; Findings in Scope come first, so very large
   Scopes (roughly 60+ condensed Findings) get truncated with a note in the prompt.
@@ -31,6 +31,11 @@ Measured on the team laptop. Regenerate the results section with
 throttled to `rpm_limit` / `tpm_limit` from `config.toml` (defaults 30 RPM, 6000 TPM). Groq free-tier limits
 are **per model**; a typical sample is 30 requests/min, 8,000 tokens/min and 200,000 tokens/day, but they
 change: verify them on the Groq console before a demo and update `config.toml`.
+
+> **Note:** the benchmark table below is still the Phase 1 run on the previous laptop (NVIDIA RTX 3060 Laptop,
+> 6 GB VRAM, i7-11800H). Rerun `scripts/benchmark.py` on the Apple M5 for the final figures. Spot checks on
+> the M5 (2026-12-14): about 48 generated tokens/s, a two-page test plan drafted in 25 s, three repair
+> explanations in 23-33 s.
 
 <!-- benchmark:start -->
 ## Benchmark results (2026-11-20T20:50:39Z)

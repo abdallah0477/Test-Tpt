@@ -563,3 +563,206 @@ def test_same_kind():
     assert not matching.same_kind(fp(password()), fp(username()))
     assert not matching.same_kind(fp(password()), fp(element("f_009", "input", [], type="date")))
     assert matching.same_kind(fp(username()), fp(element("f_009", "textarea", [], role="textbox")))
+
+
+# ---------------------------------------------------------------- answers (Story 8.4)
+
+REMEMBER = "LoginPage.remember_me_checkbox"
+
+
+def answer(client, rep_id, member, choice, if_match):
+    headers = {} if if_match is None else {"If-Match": str(if_match)}
+    return client.post(f"{API}/repairs/{rep_id}/answers", json={"member": member, "choice": choice}, headers=headers)
+
+
+def new_ref(finding_id, inspection_id=NEW_LOGIN):
+    return {"inspection_id": inspection_id, "finding_id": finding_id}
+
+
+def demo_repair(client) -> dict:
+    demo_code()
+    demo_rescans()
+    response = client.post(f"{API}/rescans", json=body())
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def member_named(data, key) -> dict:
+    return next(m for m in data["content"]["members"] if f"{m['page']}.{m['name']}" == key)
+
+
+def test_unanswered_ambiguous_member_is_listed_as_still_affected(client):
+    data = demo_repair(client)
+    remember = next(m for m in data["content"]["members"] if m["old_finding"] == login("f_003"))
+    assert f"{remember['page']}.{remember['name']}" == REMEMBER  # the name the tests use
+    assert remember["status"] == "ambiguous" and remember["answer"] is None  # nothing preselected
+    forgot = next(m for m in data["content"]["members"] if m["old_finding"] == login("f_005"))
+    assert data["unrepaired"] == [  # member order
+        {"member": f"{forgot['page']}.{forgot['name']}", "status": "missing", "answer": None, "affected": ["tc_1"]},
+        {"member": REMEMBER, "status": "ambiguous", "answer": None, "affected": ["tc_2"]},
+    ]
+
+
+def test_pick_a_candidate(client):
+    data = demo_repair(client)
+    rep_id = data["repair_id"]
+    before = member_named(data, REMEMBER)
+
+    response = answer(client, rep_id, REMEMBER, new_ref("f_004"), 1)
+
+    assert response.status_code == 201, response.text
+    new = response.json()
+    assert (new["version"], new["versions"], new["created_by"]) == (2, [1, 2], "tester")
+    assert {"kind": "repair", "id": rep_id, "version": 1} in new["derived_from"]
+    remember = member_named(new, REMEMBER)
+    assert remember["answer"] == {
+        "choice": new_ref("f_004"),
+        "locator": {
+            "strategy": "role",
+            "args": {"role": "checkbox", "name": "Remember me for 30 days", "exact": True},
+            "expr": 'page.get_by_role("checkbox", name="Remember me for 30 days", exact=True)',
+        },
+    }
+    # status, candidates, scores and chosen are untouched; the answer sits beside them
+    assert {k: v for k, v in remember.items() if k != "answer"} == {k: v for k, v in before.items() if k != "answer"}
+    assert REMEMBER not in [u["member"] for u in new["unrepaired"]]
+    repair = RepairContent.model_validate(new["content"])
+    resolved = next(m for m in repair.members if m.name == remember["name"]).resolution()
+    assert resolved.finding.finding_id == "f_004"
+    # version 1 is still there, unanswered
+    assert member_named(client.get(f"{API}/repairs/{rep_id}?version=1").json(), REMEMBER)["answer"] is None
+    assert client.get(f"{API}/repairs/{rep_id}").json() == new
+
+
+@pytest.mark.parametrize("choice", ["none", "skip"])
+def test_none_or_skip_leaves_it_unrepaired(client, choice):
+    rep_id = demo_repair(client)["repair_id"]
+    response = answer(client, rep_id, "remember_me_checkbox", choice, 1)  # the bare name works too
+    assert response.status_code == 201, response.text
+    data = response.json()
+    assert member_named(data, REMEMBER)["answer"] == {"choice": choice, "locator": None}
+    assert member_named(data, REMEMBER)["status"] == "ambiguous"
+    listed = {u["member"]: u for u in data["unrepaired"]}
+    assert listed[REMEMBER] == {"member": REMEMBER, "status": "ambiguous", "answer": choice, "affected": ["tc_2"]}
+
+
+def test_an_answer_can_be_changed(client):
+    rep_id = demo_repair(client)["repair_id"]
+    assert answer(client, rep_id, REMEMBER, new_ref("f_003"), 1).status_code == 201
+    assert answer(client, rep_id, REMEMBER, "none", 2).status_code == 201
+    third = answer(client, rep_id, REMEMBER, new_ref("f_004"), 3)
+    assert third.status_code == 201
+    assert member_named(third.json(), REMEMBER)["answer"]["choice"] == new_ref("f_004")
+    assert store.list_versions("repair", rep_id) == [1, 2, 3, 4]
+
+
+def test_changed_member_answered_none(client):
+    data = demo_repair(client)
+    rep_id = data["repair_id"]
+    sign_in = next(m for m in data["content"]["members"] if m["old_finding"] == login("f_004"))
+    key = f"{sign_in['page']}.{sign_in['name']}"
+    assert key not in [u["member"] for u in data["unrepaired"]]
+
+    response = answer(client, rep_id, key, "none", 1)
+
+    assert response.status_code == 201, response.text
+    member = member_named(response.json(), key)
+    assert (member["status"], member["chosen"]) == ("changed", sign_in["chosen"])
+    assert {u["member"]: u["affected"] for u in response.json()["unrepaired"]}[key] == ["tc_2"]
+    # its matched candidate takes it back; skip or another element is refused
+    assert answer(client, rep_id, key, "skip", 2).json()["error"]["code"] == "bad_choice"
+    back = answer(client, rep_id, key, sign_in["chosen"]["finding"], 2)
+    assert back.status_code == 201
+    assert key not in [u["member"] for u in back.json()["unrepaired"]]
+
+
+def test_same_answer_again_stores_nothing(client):
+    rep_id = demo_repair(client)["repair_id"]
+    first = answer(client, rep_id, REMEMBER, new_ref("f_003"), 1)
+    again = answer(client, rep_id, REMEMBER, new_ref("f_003"), 2)
+    assert again.status_code == 200
+    assert again.json() == first.json()
+    assert store.list_versions("repair", rep_id) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("member", "choice", "status", "code"),
+    [
+        (REMEMBER, new_ref("f_005"), 422, "bad_choice"),  # on the page, but not a candidate
+        (REMEMBER, new_ref("f_003", NEW_SUCCESS), 422, "bad_choice"),  # same finding_id, other Inspection
+        (REMEMBER, new_ref("f_003", OLD_LOGIN), 422, "bad_choice"),  # the old element
+        ("LoginPage.username_input", "none", 422, "bad_choice"),  # unchanged takes no answer
+        ("LoginPage.forgot_password_link", "none", 422, "bad_choice"),  # missing takes no answer
+        ("LoginPage.nothing", "none", 404, "member_not_found"),
+    ],
+)
+def test_refused_answers_store_nothing(client, member, choice, status, code):
+    data = demo_repair(client)
+    keys = {f"{m['page']}.{m['name']}" for m in data["content"]["members"]}
+    assert member in keys or code == "member_not_found", keys
+    response = answer(client, data["repair_id"], member, choice, 1)
+    assert (response.status_code, response.json()["error"]["code"]) == (status, code)
+    assert store.list_versions("repair", data["repair_id"]) == [1]
+
+
+def test_a_candidate_without_a_unique_locator_cant_be_chosen(client):
+    demo_code()
+    findings = new_login()
+    for locator in findings[3]["locators"]:  # "Remember me for 30 days"
+        locator["match_count"] = 2
+    put(inspection(NEW_LOGIN, "modified/login.html", findings))
+    put(inspection(NEW_SUCCESS, "modified/success.html", new_success()))
+    data = client.post(f"{API}/rescans", json=body()).json()
+    remember = member_named(data, REMEMBER)
+    assert remember["status"] == "ambiguous"
+    assert next(c for c in remember["candidates"] if c["finding"] == new_ref("f_004"))["locator"] is None
+    response = answer(client, data["repair_id"], REMEMBER, new_ref("f_004"), 1)
+    assert (response.status_code, response.json()["error"]["code"]) == (422, "bad_choice")
+    assert answer(client, data["repair_id"], REMEMBER, new_ref("f_003"), 1).status_code == 201
+
+
+def test_stale_if_match_is_a_conflict(client):
+    rep_id = demo_repair(client)["repair_id"]
+    assert answer(client, rep_id, REMEMBER, new_ref("f_003"), 1).status_code == 201
+    other_tab = answer(client, rep_id, REMEMBER, "none", 1)
+    assert (other_tab.status_code, other_tab.json()["error"]["code"]) == (409, "version_conflict")
+    assert other_tab.json()["error"]["details"] == {"latest_version": 2}
+    assert store.list_versions("repair", rep_id) == [1, 2]
+
+
+def test_if_match_is_required(client):
+    rep_id = demo_repair(client)["repair_id"]
+    assert answer(client, rep_id, REMEMBER, "none", None).status_code == 428
+    assert answer(client, rep_id, REMEMBER, "none", "abc").status_code == 400
+    assert answer(client, "rep_01JD0000000000000000000099", REMEMBER, "none", 1).status_code == 404
+    assert store.list_versions("repair", rep_id) == [1]
+
+
+def with_crops(inspection_id, findings, *finding_ids):
+    for f in findings:
+        if f["finding_id"] in finding_ids:
+            f["crop"] = f"inspections/{inspection_id}/crops/{f['finding_id']}.png"
+            target = store.resolve(f["crop"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(f"png {inspection_id} {f['finding_id']}".encode())
+    return findings
+
+
+def test_candidates_and_the_old_element_have_crops(client):
+    sources = [
+        put(inspection(OLD_LOGIN, "original/login.html", with_crops(OLD_LOGIN, old_login(), "f_003"))),
+        put(inspection(OLD_SUCCESS, "original/success.html", old_success())),
+    ]
+    content = build.build(TP, 1, demo_plan(), sources[0], more=sources[1:])
+    store.append_version("test_code", CODE, content, session_id=SES, created_by="codegen")
+    put(inspection(NEW_LOGIN, "modified/login.html", with_crops(NEW_LOGIN, new_login(), "f_003", "f_004")))
+    put(inspection(NEW_SUCCESS, "modified/success.html", new_success()))
+
+    remember = member_named(client.post(f"{API}/rescans", json=body()).json(), REMEMBER)
+
+    refs = [remember["old_finding"], *(c["finding"] for c in remember["candidates"])]
+    assert len(refs) == 3
+    for ref in refs:
+        response = client.get(f"/api/v1/inspection/{ref['inspection_id']}/crops/{ref['finding_id']}")
+        assert response.status_code == 200, ref
+        assert response.content == f"png {ref['inspection_id']} {ref['finding_id']}".encode()

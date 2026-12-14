@@ -1247,15 +1247,213 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/maintenance/rescans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rescan
+         * @description Compare one code version with new Inspections of its pages. Refusals (404/422) store nothing.
+         */
+        post: operations["rescan_api_v1_maintenance_rescans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/maintenance/repairs/{rep_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Repair */
+        get: operations["get_repair_api_v1_maintenance_repairs__rep_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/maintenance/repairs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Repairs */
+        get: operations["list_repairs_api_v1_maintenance_repairs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/maintenance/repairs/{rep_id}/answers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer
+         * @description Save the tester's answer for one member as a new version of the repair, based on the latest one.
+         *
+         *     Refusals store nothing: 428/400 without a usable If-Match, 409 `version_conflict` when it is not
+         *     the latest version, 404 `member_not_found`, 422 `bad_choice`. The same answer again is 200 with
+         *     the latest version and nothing stored.
+         */
+        post: operations["answer_api_v1_maintenance_repairs__rep_id__answers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/maintenance/repairs/{rep_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Repair
+         * @description Approve (G5) exactly the repair version the tester reviewed and apply it to the code version it
+         *     compared. Every refusal records and writes nothing.
+         */
+        post: operations["approve_repair_api_v1_maintenance_repairs__rep_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/maintenance/repairs/{rep_id}/explain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Explain Repair
+         * @description Explain the latest version's flagged members, one model run each. Stored explanations of the same
+         *     evidence are reused without a call; a running job of this repair that covers the same members is
+         *     returned instead of a second one.
+         */
+        post: operations["explain_repair_api_v1_maintenance_repairs__rep_id__explain_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/maintenance/events/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Explain Events */
+        get: operations["explain_events_api_v1_maintenance_events__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/versions/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Versions
+         * @description Every version of a test plan or test code, oldest first, with its approvals.
+         */
+        get: operations["list_versions_api_v1_versions__kind___id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/versions/{kind}/{id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Diff Versions
+         * @description The line diff from version `from` to version `to`, per file. Equal content is `identical`.
+         */
+        get: operations["diff_versions_api_v1_versions__kind___id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/versions/{kind}/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Version
+         * @description Append a new latest version holding an earlier version's content, with `restored_from` set.
+         *
+         *     `If-Match: <latest version>` is required (428 missing, 400 invalid, 409 `version_conflict` when stale).
+         *     The new version has no approvals and, for code, no validation records, so every gate applies again.
+         *     Content equal to the latest version's: 200 with that version, `changed: false`, nothing written.
+         *     Restoring code never changes the plan, and restoring a plan never changes the code.
+         */
+        post: operations["restore_version_api_v1_versions__kind___id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** AnswerRequest */
-        AnswerRequest: {
-            /** Text */
-            text: string;
-        };
         /**
          * Approval
          * @description One line of sessions/{ses}/approvals.jsonl, written only by gates.record() (AD-6).
@@ -1299,6 +1497,16 @@ export interface components {
          * @description Body of POST /plans/{tp_id}/approve: the exact version and hash the tester reviewed.
          */
         ApprovePlanRequest: {
+            /** Version */
+            version: number;
+            /** Content Sha256 */
+            content_sha256: string;
+        };
+        /**
+         * ApproveRepairRequest
+         * @description Body of POST /repairs/{rep_id}/approve: the exact repair version the tester reviewed (Story 8.5).
+         */
+        ApproveRepairRequest: {
             /** Version */
             version: number;
             /** Content Sha256 */
@@ -1362,7 +1570,7 @@ export interface components {
              * @default summary
              * @enum {string}
              */
-            mode: "summary" | "clarification" | "suggestions" | "test_plan" | "plan_clarification" | "plan_revision";
+            mode: "summary" | "clarification" | "suggestions" | "test_plan" | "plan_clarification" | "plan_revision" | "repair_explanation";
             sections?: components["schemas"]["ResponseSections"];
             validation: components["schemas"]["ResponseValidation"];
             /**
@@ -1372,6 +1580,31 @@ export interface components {
             withheld_notice?: string | null;
             /** Call Ids */
             call_ids?: string[];
+        };
+        /** Averages */
+        Averages: {
+            session: components["schemas"]["Avg"];
+            /** Pages */
+            pages: components["schemas"]["Avg"][];
+        };
+        /** Avg */
+        Avg: {
+            /** Inspection Id */
+            inspection_id: string | null;
+            /** Url */
+            url: string | null;
+            /** Calls */
+            calls: number;
+            /** Mean Ms */
+            mean_ms: number | null;
+            /** Calls Without Time */
+            calls_without_time: number;
+            /** Reused Calls */
+            reused_calls: number;
+            /** Load Calls */
+            load_calls: number;
+            /** Mean Load Ms */
+            mean_load_ms: number | null;
         };
         /** BBox */
         BBox: {
@@ -1421,6 +1654,24 @@ export interface components {
             index?: number | null;
             /** Previous Index */
             previous_index?: number | null;
+        };
+        /**
+         * CaseToEdit
+         * @description A case an applied repair can't fix (Story 8.5): it needs a plan edit.
+         */
+        CaseToEdit: {
+            /** Tc Id */
+            tc_id: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "goto" | "url_contains" | "broken_member";
+            /**
+             * Detail
+             * @description The moved address's old value, or the broken member's '{page}.{member}'
+             */
+            detail: string;
         };
         /**
          * CheckKind
@@ -1597,6 +1848,22 @@ export interface components {
             /** Open Ambiguities */
             open_ambiguities: number;
         };
+        /** DiffLine */
+        DiffLine: {
+            op: components["schemas"]["LineOp"];
+            /** Text */
+            text: string;
+            /**
+             * Old Line
+             * @description 1-based line in the `from` file; null when added
+             */
+            old_line?: number | null;
+            /**
+             * New Line
+             * @description 1-based line in the `to` file; null when removed
+             */
+            new_line?: number | null;
+        };
         /** DoneData */
         DoneData: {
             /**
@@ -1718,6 +1985,19 @@ export interface components {
             /** @default assumption */
             basis: components["schemas"]["Basis"];
         };
+        /** ExplainJob */
+        ExplainJob: {
+            /** Job Id */
+            job_id: string;
+        };
+        /**
+         * ExplainRequest
+         * @description Body of POST /repairs/{rep_id}/explain: one member ("name" or "Page.name"), or every flagged one.
+         */
+        ExplainRequest: {
+            /** Member */
+            member?: string | null;
+        };
         /** FailedData */
         FailedData: {
             error: components["schemas"]["ErrorBody"];
@@ -1731,6 +2011,40 @@ export interface components {
              * @description What the tester says about this test's result
              */
             text: string;
+        };
+        /**
+         * FieldDifference
+         * @description One compared fingerprint field whose old and new values are not equal.
+         */
+        FieldDifference: {
+            /**
+             * Field
+             * @enum {string}
+             */
+            field: "accessible_name" | "label" | "id" | "data_testid" | "name" | "type" | "container";
+            /** Old */
+            old?: string | null;
+            /** New */
+            new?: string | null;
+        };
+        /**
+         * FileDiff
+         * @description Every line of both sides of one file, in order; a file only one version has is all added or removed.
+         */
+        FileDiff: {
+            /** Path */
+            path: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "same" | "modified" | "added" | "removed";
+            /** Added */
+            added: number;
+            /** Removed */
+            removed: number;
+            /** Lines */
+            lines: components["schemas"]["DiffLine"][];
         };
         /** FilterPreview */
         FilterPreview: {
@@ -2073,6 +2387,11 @@ export interface components {
             data: components["schemas"]["QueuedData"];
         };
         /**
+         * LineOp
+         * @enum {string}
+         */
+        LineOp: "same" | "added" | "removed";
+        /**
          * LocatorCandidate
          * @description A locator identified by (strategy, args); `expr` is display-only text.
          */
@@ -2117,6 +2436,14 @@ export interface components {
              * @default false
              */
             swapped: boolean;
+            /** @description The plan's FindingRef once a repair (Story 8.5) moved `finding` to a new Inspection; regeneration keeps the repair for that plan target */
+            repaired_from?: components["schemas"]["FindingRef"] | null;
+            /**
+             * Broken
+             * @description An applied repair found no replacement (Story 8.5): the member keeps its old FindingRef and locator, static and live checks skip it with a warning, and its tests fail until the plan is edited
+             * @default false
+             */
+            broken: boolean;
         };
         /**
          * MemberCount
@@ -2128,6 +2455,11 @@ export interface components {
             /** Match Count */
             match_count: number;
         };
+        /**
+         * MemberStatus
+         * @enum {string}
+         */
+        MemberStatus: "unchanged" | "changed" | "ambiguous" | "missing";
         /**
          * ModelCallRecord
          * @description One line of usage/model_calls.jsonl per attempt (AD-9).
@@ -2272,6 +2604,11 @@ export interface components {
              * @description The page's Inspection, set when the code has several pages (Story 6.8)
              */
             inspection_id?: string | null;
+            /**
+             * Repaired From
+             * @description The plan's Inspection of this page once a repair (Story 8.5) moved it to a new one
+             */
+            repaired_from?: string | null;
         };
         /**
          * PlanClarificationTurn
@@ -2437,6 +2774,289 @@ export interface components {
          * @enum {string}
          */
         Reliability: "High" | "Medium" | "Low";
+        /**
+         * RepairAnswer
+         * @description The tester's answer for one member (Story 8.4). It sits beside the member's status, candidates
+         *     and scores, which it never changes, so the evidence and how the member was decided stay visible.
+         *
+         *     choice: one of the member's candidates (with its unique locator in `locator`), "none" (the old
+         *     element is not on the new page) or "skip" (leave it unrepaired for now).
+         */
+        RepairAnswer: {
+            /** Choice */
+            choice: components["schemas"]["FindingRef"] | ("none" | "skip");
+            /** @description The chosen candidate's unique locator */
+            locator?: components["schemas"]["RepairLocator"] | null;
+        };
+        /**
+         * RepairApplied
+         * @description artifacts/repair/{rep}/applied.json, written once by v1/maintenance (Story 8.5): which exact repair
+         *     version was approved (G5) and applied, and the code version it produced.
+         */
+        RepairApplied: {
+            /** Repair Id */
+            repair_id: string;
+            /** Repair Version */
+            repair_version: number;
+            /** Repair Sha256 */
+            repair_sha256: string;
+            /** @description The new test_code version */
+            code: components["schemas"]["VersionRef"];
+            /** Code Sha256 */
+            code_sha256: string;
+            /** Needs Plan Edit */
+            needs_plan_edit?: components["schemas"]["CaseToEdit"][];
+            /**
+             * Applied At
+             * Format: date-time
+             */
+            applied_at?: string;
+        };
+        /**
+         * RepairCandidate
+         * @description One element of the new page that could be the member's element.
+         */
+        RepairCandidate: {
+            finding: components["schemas"]["FindingRef"];
+            /** Score */
+            score: number;
+            /** Differences */
+            differences?: components["schemas"]["FieldDifference"][];
+            /** @description Its best unique locator; null when none */
+            locator?: components["schemas"]["LocatorCandidate"] | null;
+        };
+        /**
+         * RepairChoice
+         * @description The element a member now points at, with the locator to use for it.
+         */
+        RepairChoice: {
+            finding: components["schemas"]["FindingRef"];
+            locator: components["schemas"]["RepairLocator"];
+        };
+        /**
+         * RepairContent
+         * @description `content` of a repair version.
+         */
+        RepairContent: {
+            /** Code Id */
+            code_id: string;
+            /** Code Version */
+            code_version: number;
+            /** Pages */
+            pages: components["schemas"]["RepairPage"][];
+            /** Members */
+            members?: components["schemas"]["RepairMember"][];
+            /**
+             * New Elements
+             * @description Elements of the new pages that are no member's candidate
+             */
+            new_elements?: components["schemas"]["FindingRef"][];
+            /** Flags */
+            flags?: components["schemas"]["RepairFlag"][];
+        };
+        /**
+         * RepairExplanation
+         * @description The model's explanation of one flagged repair member (Story 8.3), stored beside the repair in
+         *     artifacts/repair/{rep}/explanations.json, keyed by "{page}.{member}". It is never part of a repair
+         *     version, so it can't change what is approved; the model only explains the code-built evidence.
+         *
+         *     `status`: explained (at least one grounded claim; some may have been withheld), blocked (every
+         *     claim was withheld) or unavailable (the model could not be reached; asked again next time).
+         */
+        RepairExplanation: {
+            /** Member */
+            member: string;
+            /**
+             * Page
+             * @description class_name of the member's page object
+             */
+            page: string;
+            /**
+             * Repair Version
+             * @description The repair version whose evidence was explained
+             */
+            repair_version: number;
+            /**
+             * Evidence Sha256
+             * @description Hash of the old element and the scored candidates explained
+             */
+            evidence_sha256: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "explained" | "blocked" | "unavailable";
+            /** Session Id */
+            session_id: string;
+            /**
+             * Response Id
+             * @description The stored AssistantResponse; keys the usage badge
+             */
+            response_id?: string | null;
+            /** Call Ids */
+            call_ids?: string[];
+            sections?: components["schemas"]["ResponseSections"];
+            /**
+             * Withheld Notice
+             * @description Shown when claims were withheld
+             */
+            withheld_notice?: string | null;
+            /**
+             * Note
+             * @description Plain note when there is no explanation
+             */
+            note?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+        };
+        /**
+         * RepairFlag
+         * @description A case whose `goto` or `url_contains` value refers to a page address that moved.
+         */
+        RepairFlag: {
+            /** Tc Id */
+            tc_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "goto" | "url_contains";
+            /** Value */
+            value: string;
+            /** Old Url */
+            old_url: string;
+            /** New Url */
+            new_url: string;
+        };
+        /**
+         * RepairLocator
+         * @description A locator identity (strategy, args); `expr` is display-only text.
+         */
+        RepairLocator: {
+            strategy: components["schemas"]["LocatorStrategy"];
+            /** Args */
+            args: {
+                [key: string]: string | boolean;
+            };
+            /**
+             * Expr
+             * @default
+             */
+            expr: string;
+        };
+        /** RepairMember */
+        RepairMember: {
+            /** Name */
+            name: string;
+            /**
+             * Page
+             * @description class_name of the member's page object
+             */
+            page: string;
+            status: components["schemas"]["MemberStatus"];
+            old_finding: components["schemas"]["FindingRef"];
+            old_locator: components["schemas"]["RepairLocator"];
+            /**
+             * Candidates
+             * @description Highest score first
+             */
+            candidates?: components["schemas"]["RepairCandidate"][];
+            chosen?: components["schemas"]["RepairChoice"] | null;
+            /**
+             * Affected
+             * @description tc_id of every case that uses the member
+             */
+            affected?: string[];
+            /** @description The tester's answer (Story 8.4): any candidate with a unique locator, 'none' or 'skip' for an ambiguous member; 'none' (not the same element) or its chosen candidate for a changed one */
+            answer?: components["schemas"]["RepairAnswer"] | null;
+        };
+        /**
+         * RepairPage
+         * @description One page object's Inspection and the new Inspection it was compared with.
+         */
+        RepairPage: {
+            /** Class Name */
+            class_name: string;
+            /** Source Inspection Id */
+            source_inspection_id: string;
+            /** Inspection Id */
+            inspection_id: string;
+            /** Old Url */
+            old_url: string;
+            /** New Url */
+            new_url: string;
+        };
+        /**
+         * RepairVersion
+         * @description One stored version of a repair.
+         */
+        RepairVersion: {
+            /** Repair Id */
+            repair_id: string;
+            /** Version */
+            version: number;
+            /**
+             * Versions
+             * @description Every stored version number of this repair, oldest first
+             */
+            versions: number[];
+            /** Session Id */
+            session_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Derived From */
+            derived_from: components["schemas"]["VersionRef"][];
+            /** Content Sha256 */
+            content_sha256: string;
+            content: components["schemas"]["RepairContent"];
+            /**
+             * Explanations
+             * @description The model's explanations of flagged members, keyed by '{page}.{member}' (Story 8.3); stored beside the repair, never part of a version
+             */
+            explanations?: {
+                [key: string]: components["schemas"]["RepairExplanation"];
+            };
+            /**
+             * Unrepaired
+             * @description Members left unrepaired once the tester's answers count (Story 8.4), in member order
+             */
+            unrepaired?: components["schemas"]["UnrepairedMember"][];
+            /** @description Set once a version of this repair was approved (G5) and applied (Story 8.5); the repair then takes no more answers */
+            applied?: components["schemas"]["RepairApplied"] | null;
+        };
+        /** RescanPage */
+        RescanPage: {
+            /**
+             * Source Inspection Id
+             * @description An Inspection the code was built from
+             */
+            source_inspection_id: string;
+            /**
+             * Inspection Id
+             * @description The new Inspection of that page
+             */
+            inspection_id: string;
+        };
+        /**
+         * RescanRequest
+         * @description Body of POST /rescans: the code version and a new Inspection for every one of its pages.
+         */
+        RescanRequest: {
+            /** Code Id */
+            code_id: string;
+            /** Version */
+            version: number;
+            /** Pages */
+            pages: components["schemas"]["RescanPage"][];
+        };
         /** ResponseItem */
         ResponseItem: {
             /** Text */
@@ -2500,6 +3120,58 @@ export interface components {
              * @default 0
              */
             blocked_count: number;
+        };
+        /**
+         * RestoreRequest
+         * @description Body of POST /{kind}/{id}/restore: the earlier version whose content becomes the new latest.
+         */
+        RestoreRequest: {
+            /** Version */
+            version: number;
+        };
+        /**
+         * RestoreResult
+         * @description The new latest version (or, when nothing changed, the unchanged latest one).
+         */
+        RestoreResult: {
+            /** Version */
+            version: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Created By
+             * @description Who wrote it, e.g. tester, codegen or maintenance
+             */
+            created_by: string;
+            /** Derived From */
+            derived_from: components["schemas"]["VersionRef"][];
+            /** Restored From */
+            restored_from: number | null;
+            /** Content Sha256 */
+            content_sha256: string;
+            /**
+             * Approvals
+             * @description Approvals of exactly this version and its content_sha256, oldest first
+             */
+            approvals: components["schemas"]["VersionApproval"][];
+            /**
+             * Changed
+             * @description False when the content equals the latest version's; nothing was written
+             */
+            changed: boolean;
+            /**
+             * Plan Version
+             * @description For test_code: the plan version this code was made from; null for a plan
+             */
+            plan_version?: number | null;
+            /**
+             * Latest Plan Version
+             * @description For test_code: the plan's latest version now; null for a plan
+             */
+            latest_plan_version?: number | null;
         };
         /**
          * ReviseRequest
@@ -2762,6 +3434,7 @@ export interface components {
             total_tokens: number;
             /** Total Response Ms */
             total_response_ms: number;
+            averages: components["schemas"]["Averages"];
         };
         /**
          * StartInspectionRequest
@@ -3078,6 +3751,28 @@ export interface components {
             path: string;
         };
         /**
+         * UnrepairedMember
+         * @description A member that still points at nothing in this version, with the cases it leaves affected.
+         */
+        UnrepairedMember: {
+            /**
+             * Member
+             * @description '{page}.{member}'
+             */
+            member: string;
+            status: components["schemas"]["MemberStatus"];
+            /**
+             * Answer
+             * @description null when unanswered
+             */
+            answer?: ("none" | "skip") | null;
+            /**
+             * Affected
+             * @description tc_id of every case still affected by it
+             */
+            affected: string[];
+        };
+        /**
          * ValidateCodeRequest
          * @description Body of POST /code/{code_id}/validate: the stored version to validate again.
          */
@@ -3150,6 +3845,11 @@ export interface components {
             /** Problems */
             problems?: components["schemas"]["ValidationProblem"][];
             /**
+             * Warnings
+             * @description Not failures: broken members (Story 8.5) the check skipped
+             */
+            warnings?: components["schemas"]["ValidationProblem"][];
+            /**
              * Checked At
              * Format: date-time
              */
@@ -3190,6 +3890,15 @@ export interface components {
              */
             job_id: string;
         };
+        /** VersionApproval */
+        VersionApproval: {
+            gate: components["schemas"]["Gate"];
+            /**
+             * Approved At
+             * Format: date-time
+             */
+            approved_at: string;
+        };
         /**
          * VersionApprovals
          * @description What the tester has approved for one code version, so a reload shows the same buttons.
@@ -3206,6 +3915,84 @@ export interface components {
              */
             rerun_approved: boolean;
         };
+        /**
+         * VersionDiff
+         * @description The line diff `from` -> `to` (either may be the newer one).
+         */
+        VersionDiff: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "test_plan" | "test_code";
+            /** Id */
+            id: string;
+            /** From Version */
+            from_version: number;
+            /** To Version */
+            to_version: number;
+            /** From Sha256 */
+            from_sha256: string;
+            /** To Sha256 */
+            to_sha256: string;
+            /**
+             * Identical
+             * @description True when both versions have the same content
+             */
+            identical: boolean;
+            /** Added */
+            added: number;
+            /** Removed */
+            removed: number;
+            /** Files */
+            files: components["schemas"]["FileDiff"][];
+        };
+        /**
+         * VersionInfo
+         * @description One stored version, without its content.
+         */
+        VersionInfo: {
+            /** Version */
+            version: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Created By
+             * @description Who wrote it, e.g. tester, codegen or maintenance
+             */
+            created_by: string;
+            /** Derived From */
+            derived_from: components["schemas"]["VersionRef"][];
+            /** Restored From */
+            restored_from: number | null;
+            /** Content Sha256 */
+            content_sha256: string;
+            /**
+             * Approvals
+             * @description Approvals of exactly this version and its content_sha256, oldest first
+             */
+            approvals: components["schemas"]["VersionApproval"][];
+        };
+        /** VersionList */
+        VersionList: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "test_plan" | "test_code";
+            /** Id */
+            id: string;
+            /** Session Id */
+            session_id: string;
+            /**
+             * Versions
+             * @description Every stored version, oldest first
+             */
+            versions: components["schemas"]["VersionInfo"][];
+        };
         /** VersionRef */
         VersionRef: {
             /** Kind */
@@ -3220,6 +4007,21 @@ export interface components {
          * @enum {string}
          */
         Visibility: "visible" | "hidden" | "inaccessible";
+        /**
+         * AnswerRequest
+         * @description Body of POST /repairs/{rep_id}/answers: one member ("name" or "Page.name") and the tester's answer.
+         */
+        app__v1__maintenance__schemas__AnswerRequest: {
+            /** Member */
+            member: string;
+            /** Choice */
+            choice: components["schemas"]["FindingRef"] | ("none" | "skip");
+        };
+        /** AnswerRequest */
+        app__v1__session__schemas__AnswerRequest: {
+            /** Text */
+            text: string;
+        };
         SseEvent: components["schemas"]["JobQueuedEvent"] | components["schemas"]["JobProgressEvent"] | components["schemas"]["JobDoneEvent"] | components["schemas"]["JobFailedEvent"];
         /**
          * ErrorEnvelope
@@ -3667,7 +4469,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AnswerRequest"];
+                "application/json": components["schemas"]["app__v1__session__schemas__AnswerRequest"];
             };
         };
         responses: {
@@ -5479,6 +6281,356 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JobQueuedEvent"] | components["schemas"]["JobProgressEvent"] | components["schemas"]["JobDoneEvent"] | components["schemas"]["JobFailedEvent"];
                     "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rescan_api_v1_maintenance_rescans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RescanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairVersion"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_repair_api_v1_maintenance_repairs__rep_id__get: {
+        parameters: {
+            query?: {
+                version?: number | null;
+            };
+            header?: never;
+            path: {
+                rep_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairVersion"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_repairs_api_v1_maintenance_repairs_get: {
+        parameters: {
+            query: {
+                code_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairVersion"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_api_v1_maintenance_repairs__rep_id__answers_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
+            path: {
+                rep_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["app__v1__maintenance__schemas__AnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairVersion"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_repair_api_v1_maintenance_repairs__rep_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rep_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveRepairRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairApplied"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    explain_repair_api_v1_maintenance_repairs__rep_id__explain_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rep_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExplainRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplainJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    explain_events_api_v1_maintenance_events__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSE stream of SseEvent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobQueuedEvent"] | components["schemas"]["JobProgressEvent"] | components["schemas"]["JobDoneEvent"] | components["schemas"]["JobFailedEvent"];
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_versions_api_v1_versions__kind___id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diff_versions_api_v1_versions__kind___id__diff_get: {
+        parameters: {
+            query: {
+                from: number;
+                to: number;
+            };
+            header?: never;
+            path: {
+                kind: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionDiff"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_version_api_v1_versions__kind___id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
+            path: {
+                kind: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Same content as the latest: nothing written */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreResult"];
+                };
+            };
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreResult"];
                 };
             };
             /** @description Validation Error */

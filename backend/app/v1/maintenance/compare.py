@@ -11,6 +11,9 @@ own page. Its status, in this order:
 
 A member claims its best match when that score reaches the threshold and leads by more than the
 margin.
+
+The tester's answers (Story 8.4) never change a status; `unrepaired()` says which members still
+point at nothing once they count.
 """
 
 from collections import Counter
@@ -128,8 +131,12 @@ def compare(
     *,
     margin: float,
     threshold: float,
+    cited: Sequence[Inspection] = (),
 ) -> RepairContent:
-    """`sources` and `rescans` hold one Inspection per page object, in the page objects' order."""
+    """`sources` and `rescans` hold one Inspection per page object, in the page objects' order. A member's
+    old Finding is found by its own FindingRef, in `sources` or `cited` (the other Inspections that
+    broken members of a repaired version cite, Story 8.5)."""
+    known = {(i.inspection_id, f.finding_id): f for i in [*sources, *cited] for f in i.findings}
     pages: list[RepairPage] = []
     found: list[tuple[str, Member, Finding, list[tuple[Finding, RepairCandidate]]]] = []
     for po, source, rescan in zip(content.page_objects, sources, rescans, strict=True):
@@ -142,9 +149,8 @@ def compare(
                 new_url=rescan.final_url or rescan.requested_url,
             )
         )
-        findings = {f.finding_id: f for f in source.findings}
         for member in po.members:
-            old = findings[member.finding.finding_id]
+            old = known[(member.finding.inspection_id, member.finding.finding_id)]
             found.append((po.class_name, member, old, _candidates(old, rescan)))
 
     claims = [_claim([c for _, c in pairs], margin, threshold) for *_, pairs in found]
@@ -182,3 +188,10 @@ def compare(
         ],
         flags=_flags(content, pages),
     )
+
+
+def unrepaired(content: RepairContent) -> list[RepairMember]:
+    """Members with nothing to point at once answers count (Story 8.4): missing ones, ambiguous ones that
+    are unanswered, skipped or answered "none", and changed ones answered "none". Their cases are
+    still affected."""
+    return [m for m in content.members if m.resolution() is None]

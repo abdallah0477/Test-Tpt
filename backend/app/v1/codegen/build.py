@@ -7,6 +7,11 @@ A member's locator is the Finding's best-ranked stored candidate with match_coun
 rank-1 candidate plus a `no_unique_locator` warning. Warnings are recomputed on every read
 (`warnings()`), never stored.
 A locator the tester swapped in the previous version (Story 6.5) is kept for the same FindingRef.
+A repair applied to the previous version (Story 8.5) is kept the same way, by the plan's FindingRef
+(`repaired_from`): the member keeps its new FindingRef and locator (or its `broken` mark), and a
+repaired page keeps its new Inspection and address. A target newly planned on a repaired page has
+no counterpart on the new page yet, so it is added on its plan FindingRef, marked broken, until a
+rescan repairs it.
 """
 
 from collections.abc import Sequence
@@ -143,11 +148,16 @@ def build(
             {"finding_ids": missing},
         )
 
-    swaps = {
-        (m.finding.inspection_id, m.finding.finding_id): m
+    kept = {
+        _key(m.repaired_from or m.finding): m
         for po in (previous.page_objects if previous else [])
         for m in po.members
-        if m.swapped
+        if m.swapped or m.repaired_from is not None or m.broken
+    }
+    moved = {  # plan Inspection -> (new Inspection, new address) of each repaired page
+        po.repaired_from: (previous.inspection_id_of(po), po.url)
+        for po in (previous.page_objects if previous else [])
+        if po.repaired_from is not None
     }
     taken: set[str] = set()
     members: dict[str, list[Member]] = {page.inspection_id: [] for page in pages}
@@ -155,11 +165,19 @@ def build(
     for i, ref in enumerate(refs, start=1):
         finding = findings[_key(ref)]
         name = identifier(member_text(finding), fallback=f"{finding_kind(finding)}_{i}", taken=taken)
-        swap = swaps.get(_key(ref))
-        chosen = swap or best_candidate(finding)[0]
-        members[ref.inspection_id].append(
-            Member(name=name, finding=ref, strategy=chosen.strategy, args=dict(chosen.args), swapped=swap is not None)
-        )
+        keep = kept.get(_key(ref))
+        if keep is not None:
+            member = keep.model_copy(update={"name": name})
+        else:
+            chosen = best_candidate(finding)[0]
+            member = Member(
+                name=name,
+                finding=ref,
+                strategy=chosen.strategy,
+                args=dict(chosen.args),
+                broken=ref.inspection_id in moved,
+            )
+        members[ref.inspection_id].append(member)
         names[_key(ref)] = name
 
     def member(ref: FindingRef | None) -> str | None:
@@ -193,31 +211,47 @@ def build(
         )
 
     urls = [page.final_url or page.requested_url for page in pages]
-    page_objects = [
-        PageObject(
-            class_name=class_name,
-            module=module,
-            url=url,
-            members=members[page.inspection_id],
-            inspection_id=page.inspection_id if len(pages) > 1 else None,
+    page_objects = []
+    for page, url, (class_name, module) in zip(pages, urls, unique_page_names(urls), strict=True):
+        own_id, address = moved.get(page.inspection_id, (page.inspection_id, url))
+        page_objects.append(
+            PageObject(
+                class_name=class_name,
+                module=module,
+                url=address,
+                members=members[page.inspection_id],
+                inspection_id=own_id if len(pages) > 1 else None,
+                repaired_from=page.inspection_id if page.inspection_id in moved else None,
+            )
         )
-        for page, url, (class_name, module) in zip(pages, urls, unique_page_names(urls), strict=True)
-    ]
     return TestCodeContent(
         tp_id=tp_id,
         plan_version=plan_version,
-        inspection_id=inspection.inspection_id,
+        inspection_id=moved.get(inspection.inspection_id, (inspection.inspection_id,))[0],
         page_objects=page_objects,
         cases=cases,
     )
 
 
 def warnings(content: TestCodeContent, *inspections: Inspection) -> list[dict[str, str]]:
-    """`no_unique_locator` for each member whose stored candidate doesn't match exactly one element."""
+    """`no_unique_locator` for each member whose stored candidate doesn't match exactly one element;
+    `broken_member` for each member an applied repair found no replacement for (Story 8.5).
+    `inspections` must hold every Inspection the members cite (`cited_inspection_ids`)."""
     findings = {(page.inspection_id, f.finding_id): f for page in inspections for f in page.findings}
     found = []
     for po in content.page_objects:
         for m in po.members:
+            if m.broken:
+                found.append(
+                    {
+                        "code": "broken_member",
+                        "member": m.name,
+                        "finding_id": m.finding.finding_id,
+                        "message": f"{m.name} was not found on the changed page; its tests fail until the plan "
+                        "is edited",
+                    }
+                )
+                continue
             finding = findings.get(_key(m.finding))
             identity = (m.strategy.value, tuple(sorted(m.args.items())))
             match = next((c for c in (finding.locators if finding else []) if c.identity() == identity), None)

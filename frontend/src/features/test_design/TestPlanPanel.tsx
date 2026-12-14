@@ -4,7 +4,7 @@
 // test_design model calls). Editing, clarifying and approving only ever act on the latest version.
 // With a page list the panel shows the plan of exactly those pages (Story 6.7).
 // The Code panel (Story 6.6) is rendered directly below, for the plan shown here, and the Run panel
-// (Story 7.5) below that.
+// (Story 7.5) below that. "History" opens the plan's versions in place (Story 9.4).
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { apiGet } from '../../api/client'
@@ -22,6 +22,7 @@ import { AssistantProgress } from '../assistant/AssistantProgress'
 import { FindingLinks, useFindingLinks } from '../assistant/findingLinks'
 import { CodePanel } from '../codegen/CodePanel'
 import { findingName, findingType } from '../inspection/findingText'
+import { HistoryPanel } from '../versions/HistoryPanel'
 import { PlanClarificationPanel } from './PlanClarificationPanel'
 import { TestCaseCard, type ElementOption } from './TestCaseCard'
 import { useTestPlanJob } from './useTestPlanJob'
@@ -63,6 +64,8 @@ export function TestPlanPanel({
   // The plan the tester opened, and the edit draft, both only as long as they still apply.
   const [opened, setOpened] = useState(initialPlanId ? { pagesKey, tpId: initialPlanId } : null)
   const [draft, setDraft] = useState<{ tpId: string; cases: EditTestCase[] } | null>(null)
+  // the plan whose History view is open (Story 9.4)
+  const [historyOf, setHistoryOf] = useState<string | null>(null)
 
   const plansQuery = useQuery({
     queryKey: ['testPlans', sessionId],
@@ -81,6 +84,7 @@ export function TestPlanPanel({
   const editing = useTestPlanEditing(activeTpId)
   const draftCases = draft !== null && draft.tpId === activeTpId ? draft.cases : null
   const editMode = draftCases !== null
+  const historyOpen = historyOf !== null && historyOf === activeTpId && !editMode
   const canGenerate = pageIds.length > 0 || scopeCount > 0
 
   // Findings of the plan's other pages, so its references to them resolve and can switch page.
@@ -230,6 +234,17 @@ export function TestPlanPanel({
               </select>
             </label>
           )}
+          {activeTpId !== null && editing.latest && (
+            <button
+              type="button"
+              className="btn btn-small"
+              aria-expanded={historyOpen}
+              disabled={editMode}
+              onClick={() => setHistoryOf(historyOpen ? null : activeTpId)}
+            >
+              History
+            </button>
+          )}
           {activeTpId === null && (
             <button
               type="button"
@@ -241,6 +256,19 @@ export function TestPlanPanel({
             </button>
           )}
         </div>
+
+        {historyOpen && activeTpId !== null && editing.latest && (
+          <HistoryPanel
+            kind="test_plan"
+            id={activeTpId}
+            refreshKey={`${editing.latest.version}:${editing.latest.approved}`}
+            onRestored={() => {
+              if (sessionId) void queryClient.invalidateQueries({ queryKey: ['testPlans', sessionId] })
+              return editing.reload()
+            }}
+            onConflict={() => void editing.reload()}
+          />
+        )}
 
         <AssistantProgress job={generateJob.events} />
         {(generateJob.error || clarifyJob.error || editing.message || editing.loadError) && (

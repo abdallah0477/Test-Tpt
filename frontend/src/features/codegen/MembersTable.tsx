@@ -59,6 +59,19 @@ export function MembersTable({ members, live, editable, busy, onSwap }: MembersT
               <tr key={member.name}>
                 <th scope="row">
                   <code>{member.name}</code>
+                  {member.broken && (
+                    <span
+                      className="badge member-broken"
+                      title="A repair found no replacement: checks skip it and its tests fail until the plan is edited"
+                    >
+                      broken
+                    </span>
+                  )}
+                  {member.repaired_from && !member.broken && (
+                    <span className="badge member-repaired" title="Moved to the rescanned page by an applied repair">
+                      repaired
+                    </span>
+                  )}
                 </th>
                 <td>
                   <FindingLink findingRef={member.finding} />
@@ -73,7 +86,8 @@ export function MembersTable({ members, live, editable, busy, onSwap }: MembersT
                     <select
                       aria-label={`Locator for ${member.name}`}
                       value={current}
-                      disabled={busy || candidates.length === 0}
+                      disabled={busy || candidates.length === 0 || member.broken}
+                      title={member.broken ? 'A broken member keeps its locator; edit the plan instead' : undefined}
                       onChange={(e) => {
                         const next = candidates[Number(e.target.value)]
                         if (next) onSwap(member.name, { strategy: next.strategy, args: next.args })

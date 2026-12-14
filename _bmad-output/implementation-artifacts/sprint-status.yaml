@@ -99,17 +99,17 @@ development_status:
   epic-8: in-progress
   8-1-local-demo-site-with-an-original-and-a-modified-version: done
   8-2-rescan-and-compare-the-fingerprints: done
-  8-3-explain-each-proposed-match: backlog
-  8-4-ask-the-tester-about-ambiguous-matches: backlog
-  8-5-approve-a-repair-and-apply-it-g5: backlog
-  8-6-maintenance-panel-in-the-ui: backlog
+  8-3-explain-each-proposed-match: done
+  8-4-ask-the-tester-about-ambiguous-matches: done
+  8-5-approve-a-repair-and-apply-it-g5: done
+  8-6-maintenance-panel-in-the-ui: done
   epic-8-retrospective: optional
 
-  epic-9: backlog
-  9-1-compare-two-versions-as-text: backlog
-  9-2-restore-an-earlier-version: backlog
-  9-3-average-model-response-time: backlog
-  9-4-history-panel-in-the-ui: backlog
+  epic-9: in-progress
+  9-1-compare-two-versions-as-text: done
+  9-2-restore-an-earlier-version: done
+  9-3-average-model-response-time: done
+  9-4-history-panel-in-the-ui: done
   epic-9-retrospective: optional
 
   epic-10: backlog

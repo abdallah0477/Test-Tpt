@@ -2,7 +2,8 @@
 title: 'Maintenance panel in the UI'
 type: 'feature'
 created: '2026-12-14'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'NO_VCS'
 route: 'dispatch'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.md']
@@ -49,15 +50,25 @@ context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.m
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `frontend/src/api/{maintenance,types}.ts`, generated schema -- client.
-- [ ] `frontend/src/features/maintenance/` -- panel, hooks, views.
-- [ ] `frontend/src/features/codegen/`, `test_design/` -- mount; resolve repaired members; show broken marks.
-- [ ] `frontend/src/features/maintenance/*.test.tsx` -- matrix rows.
+- [x] `frontend/src/api/{maintenance,types}.ts`, generated schema -- client.
+- [x] `frontend/src/features/maintenance/` -- panel, hooks, views.
+- [x] `frontend/src/features/codegen/`, `test_design/` -- mount; resolve repaired members; show broken marks.
+- [x] `frontend/src/features/maintenance/*.test.tsx` -- matrix rows.
 
 **Acceptance Criteria:**
 - Given an applied repair, then the members table shows and can swap locators of repaired members.
 
 ## Implementation Notes
+
+- Types regenerated from the backend's OpenAPI (served at the default URL); no stray `frontend: file:../..` line appeared in `tools/typegen` (macOS). The regeneration made `Member.broken` required and added the `repair_explanation` mode, so `MODE_LABEL` and two codegen test fixtures were updated. The two `AnswerRequest` schemas are now prefixed in the schema; the maintenance one is aliased via its route (`RepairAnswerRequest`).
+- `features/maintenance/`: `MaintenancePanel` (rescan steps, groups, new elements, still-affected list, G5 approve, applied view), `RepairMemberCard` (old/new side by side, crops, differences, score, explanation + `UsageBadge`, question with radios, "Not the same element"/"Use this match" for changed members), `useMaintenance` (`useRescan`, `useRepair`), `repairText`.
+- Mounted in `CodePanel` between the Code section and `RunPanel`, keyed by the latest code version; it always works on the latest version. After apply `useCode.reload()` re-reads the code and follows the new version; "Open code version N" selects it and scrolls to the Code panel.
+- Rescans use `startInspection` / `inspectCurrentPage` + `useJobEvents` directly and never call `flow.open`. `useCurrentInspection` no longer refetches on window focus, so a rescan can't replace the shown Inspection when the tester comes back from the live view. A rescan that isn't `complete` is a message; nothing is compared.
+- Repaired members resolve through `features/assistant/useLinkedPages`, which adds the code's own pages (and a repair's rescans) to the FindingLinks context; it is applied in `CodePanel` (so `TestPlanPanel` itself is unchanged) and in the Maintenance panel. `MembersTable` shows `broken`/`repaired` badges and disables swapping a broken member.
+- Explanations start automatically after a compare when a flagged member has none; "Explain changes" asks again for missing or unavailable ones. Approve is disabled while an ambiguous member is unanswered (not skipped); 409s (`code_changed`, `content_mismatch`, `version_conflict`) are shown inline.
+- Not done: after a full page reload the app still shows the session's latest Inspection, which may be a rescan; the tester opens the plan's page from the history and the panel then loads the code's latest repair.
+
+- Verified 2026-12-14: vitest 116 passed (18 files), lint and `tsc -b` clean; `gen:types` on macOS left `frontend/tools/typegen/package.json` and its lock unchanged. Real containers (headless Chromium from the runner image): after a reload the session shows plan, code and the Maintenance panel with groups, the answered question, explanations with usage badges, affected tests, not-repaired list and the applied banner; "Rescan start page" rescanned in the real Runner without switching the workspace.
 
 ## Spec Change Log
 

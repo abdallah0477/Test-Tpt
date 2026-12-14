@@ -33,6 +33,7 @@ from app.v1.maintenance.routes import router as maintenance_router
 from app.v1.session.routes import router as session_router
 from app.v1.test_design.routes import router as test_design_router
 from app.v1.usage.routes import router as usage_router
+from app.v1.versions.routes import router as versions_router
 
 log = logging.getLogger("app")
 
@@ -136,6 +137,7 @@ app.include_router(test_design_router)
 app.include_router(codegen_router)
 app.include_router(execution_router)
 app.include_router(maintenance_router)
+app.include_router(versions_router)
 
 
 # ---------------------------------------------------------------- OpenAPI

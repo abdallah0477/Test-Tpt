@@ -333,6 +333,82 @@ def test_usage_grouping_and_export(client, fake):
     assert client.get("/api/v1/usage/ses_nope").status_code == 404
 
 
+# ---------------------------------------------------------------- averages (9.3)
+
+INS2 = "ins_01JD0000000000000000000002"
+
+
+def _call(session_id, n, inspection_id, response_ms, *, reused=False, load_ms=None):
+    record = {
+        "call_id": f"call_{n:026d}",
+        "session_id": session_id,
+        "inspection_id": inspection_id,
+        "feature": "summary",
+        "attempt": 1,
+        "role": "assistant",
+        "provider": "ollama",
+        "model": "m",
+        "setup": "test",
+        "tokens_source": "runtime",
+        "response_ms": response_ms,
+        "load_ms": load_ms,
+        "wait_ms": 99999,
+        "started_at": utc_now().isoformat(),
+        "validation_outcome": "passed",
+        "reused": reused,
+    }
+    store.append_jsonl("usage/model_calls.jsonl", record)
+
+
+def _check_sum(averages):
+    assert averages["session"]["calls"] == sum(p["calls"] for p in averages["pages"])
+
+
+def test_averages_mixed_calls(client):
+    s = Ses(client)
+    _call(s.id, 1, INS, 1000, load_ms=10)
+    _call(s.id, 2, INS, 2000)
+    _call(s.id, 3, INS, 3000, load_ms=30)
+    _call(s.id, 4, INS, 50, reused=True)
+    _call(s.id, 5, INS, None)  # no time: skipped, counted
+    _call("ses_01JD0000000000000000000099", 6, INS, 9000)  # other session
+    avg = client.get(f"/api/v1/usage/{s.id}").json()["averages"]
+    session = avg["session"]
+    assert session["calls"] == 3 and session["mean_ms"] == 2000 and session["reused_calls"] == 1
+    assert session["calls_without_time"] == 1 and session["inspection_id"] is None and session["url"] is None
+    assert session["load_calls"] == 2 and session["mean_load_ms"] == 20
+    assert [p["inspection_id"] for p in avg["pages"]] == [INS]
+    assert avg["pages"][0]["url"] == "http://localhost:5000/login#final" and avg["pages"][0]["mean_ms"] == 2000
+    _check_sum(avg)
+
+
+def test_averages_two_pages_and_no_page(client):
+    s = Ses(client)
+    store.write_once(f"inspections/{INS2}/inspection.json", sample_inspection(INS2, s.id, "http://localhost:5000/cart"))
+    _call(s.id, 1, INS2, 500)
+    _call(s.id, 2, INS, 1000)
+    _call(s.id, 3, None, 4000)
+    _call(s.id, 4, INS2, 1500)
+    _call(s.id, 5, INS, 3000)
+    avg = client.get(f"/api/v1/usage/{s.id}").json()["averages"]
+    pages = avg["pages"]
+    assert [(p["inspection_id"], p["url"], p["calls"], p["mean_ms"]) for p in pages] == [
+        (INS2, "http://localhost:5000/cart#final", 2, 1000),
+        (INS, "http://localhost:5000/login#final", 2, 2000),
+        (None, None, 1, 4000),
+    ]
+    assert avg["session"]["calls"] == 5 and avg["session"]["mean_ms"] == 2000
+    _check_sum(avg)
+
+
+def test_averages_no_calls(client):
+    s = Ses(client)
+    avg = client.get(f"/api/v1/usage/{s.id}").json()["averages"]
+    assert avg["session"]["calls"] == 0 and avg["session"]["mean_ms"] is None
+    assert avg["session"]["mean_load_ms"] is None and avg["pages"] == []
+    _check_sum(avg)
+
+
 # ---------------------------------------------------------------- live
 
 

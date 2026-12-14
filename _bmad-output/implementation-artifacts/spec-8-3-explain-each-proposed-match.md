@@ -2,7 +2,8 @@
 title: 'Explain each proposed match'
 type: 'feature'
 created: '2026-12-14'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'NO_VCS'
 route: 'dispatch'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.md']
@@ -51,14 +52,17 @@ context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.m
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `contracts/src/contracts/models.py` -- explanation record and response mode.
-- [ ] `backend/app/v1/maintenance/{explain,prompts,routes,schemas}.py` -- `POST /api/v1/maintenance/repairs/{rep_id}/explain {member?}` (202 job), events route, explanations in the repair response.
-- [ ] `backend/tests/test_maintenance_explain.py` -- matrix rows with a fake model client.
+- [x] `contracts/src/contracts/models.py` -- explanation record and response mode.
+- [x] `backend/app/v1/maintenance/{explain,prompts,routes,schemas}.py` -- `POST /api/v1/maintenance/repairs/{rep_id}/explain {member?}` (202 job), events route, explanations in the repair response.
+- [x] `backend/tests/test_maintenance_explain.py` -- matrix rows with a fake model client.
 
 **Acceptance Criteria:**
 - Given any model output, then the repair's members, candidates, scores and statuses are byte-identical before and after.
 
 ## Implementation Notes
+
+- Verified 2026-12-14 on macOS (Apple M5; Docker not yet installed, so tests ran natively, not in Linux Docker): backend 473 passed, 2 skipped; contracts 38 passed; ruff clean. Real run with `qwen3:4b-instruct-2507-q4_K_M` on the GPU: 3 flagged members explained and grounded in 23 s, 5 attempts all `maintenance`, repair `v1.json` byte-identical.
+- A fully `blocked` explanation is stored and reused (no force-retry); only `unavailable` ones are retried. The model sees the top 5 candidates; the count of the rest is stated.
 
 ## Spec Change Log
 

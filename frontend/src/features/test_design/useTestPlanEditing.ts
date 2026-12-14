@@ -203,6 +203,13 @@ export function useTestPlanEditing(tpId: string | null) {
     skipTurn: (clrId: string) => skip.mutateAsync(clrId),
     addTurn: (responseId: string) => addTurn.mutateAsync(responseId),
     approve: () => approveMutation.mutateAsync(),
+    /** Re-reads the latest version (after a restore wrote a new one, Story 9.4) and follows it. */
+    reload: () => {
+      setMessage(null)
+      setApproval(null)
+      setViewedVersion(null)
+      return tpId ? queryClient.invalidateQueries({ queryKey: planKeys.one(tpId) }) : Promise.resolve()
+    },
   }
 }
 

@@ -9,13 +9,15 @@ POST /code/{code_id}/verify {version, current_page_of?}
                                           -> 202 {job_id}; live locator check in the Runner (Story 6.4):
                                              every page by address, or one page on the current tab (6.8)
 GET  /events/{job_id}                     -> SSE; job_done.data {result_kind "validation", result_id code_id}
-PUT  /code/{code_id}/members/{member} {strategy, args} (If-Match: <version>) -> vN+1 with that locator (Story 6.5)
+PUT  /code/{code_id}/members/{member} {strategy, args} (If-Match: <version>) -> vN+1 with that locator (Story 6.5);
+                                          409 `member_broken` for a member a repair left broken (Story 8.5)
 POST /code/{code_id}/approve {version, content_sha256} -> G2 Approval of exactly that version
 
 No model call: content is built by code (build.py) and rendered from templates
 (utils/code_render). Each plan has one code artifact; a newer plan version appends to it.
-v1/codegen is the only writer of artifacts/test_code/ (store.append_version, AD-4, AD-5),
-including each artifact's validation.jsonl (store.append_jsonl, in validate.py and verify.py).
+v1/codegen writes artifacts/test_code/ (store.append_version, AD-4, AD-5); v1/maintenance may
+append a repaired version (Story 8.5). v1/codegen is the only writer of each artifact's
+validation.jsonl (store.append_jsonl, in validate.py and verify.py).
 Every newly appended version is statically validated (validate.py) before POST /code responds.
 """
 
@@ -25,7 +27,6 @@ from contracts import (
     Approval,
     Gate,
     Inspection,
-    Member,
     SseEvent,
     TestCodeContent,
     TestPlanContent,
@@ -42,6 +43,7 @@ from app.utils import context, gates, jobs, run_state, store
 from app.utils.code_render import render_code, unrenderable
 from app.utils.errors import ApiError
 from app.utils.events import event_response
+from app.utils.versioning import parse_if_match, version_conflict
 from app.v1.codegen import build, validate, verify
 from app.v1.codegen.schemas import (
     ApproveCodeRequest,
@@ -82,8 +84,9 @@ def _inspection(inspection_id: str) -> Inspection:
 
 
 def _inspections(content: TestCodeContent) -> list[Inspection]:
-    """The stored Inspection of each page object, start page first."""
-    return [_inspection(i) for i in content.inspection_ids]
+    """The stored Inspection of each page object, start page first, then any other Inspection a
+    broken member cites (Story 8.5)."""
+    return [_inspection(i) for i in content.cited_inspection_ids]
 
 
 def _envelope(code_id: str, version: int | None = None) -> tuple[VersionEnvelope, list[int]]:
@@ -128,10 +131,6 @@ def _approved(envelope: VersionEnvelope) -> bool:
     )
 
 
-def _version_conflict(message: str, latest_version: int) -> ApiError:
-    return ApiError(409, "version_conflict", message, {"latest_version": latest_version})
-
-
 def _code_id_for(tp_id: str) -> str | None:
     """The plan's code artifact, found by the latest version's content.tp_id."""
     for code_id in store.list_dir(f"artifacts/{KIND}"):
@@ -173,6 +172,11 @@ def generate_code(body: GenerateCodeRequest, response: Response) -> TestCodeVers
             return _version(code_id, latest.version, changed=False)
         expected_version = None if latest is None else latest.version
         code_id = code_id or new_id("code")
+        derived_from += [  # the new pages of a kept repair (Story 8.5)
+            VersionRef(kind="inspection", id=i, version=1)
+            for i in content.cited_inspection_ids
+            if i not in plan.inspection_ids
+        ]
         stored = store.append_version(
             KIND,
             code_id,
@@ -182,7 +186,7 @@ def generate_code(body: GenerateCodeRequest, response: Response) -> TestCodeVers
             derived_from=derived_from,
             expected_version=expected_version,
         )
-    validate.validate(code_id, stored, *inspections)
+    validate.validate(code_id, stored, *_inspections(content))  # a kept repair cites new Inspections
     return _version(code_id, stored.version, changed=True)
 
 
@@ -201,16 +205,6 @@ def list_code(tp_id: str = Query()) -> list[TestCodeVersion]:
     return [] if code_id is None else [_version(code_id)]
 
 
-def _parse_if_match(if_match: str | None) -> int:
-    """`If-Match: <version>` (quotes and W/ allowed): the version this swap was based on."""
-    if if_match is None:
-        raise ApiError(428, "if_match_required", "send If-Match: <version> from the code version you reviewed")
-    raw = if_match.strip().removeprefix("W/").strip('"')
-    if not raw.isdigit():
-        raise ApiError(400, "invalid_if_match", "If-Match must be the code version, e.g. If-Match: 3")
-    return int(raw)
-
-
 @router.put("/code/{code_id}/members/{member}", response_model=TestCodeVersion)
 def swap_locator(
     code_id: str, member: str, body: SwapLocatorRequest, if_match: str | None = Header(default=None)
@@ -220,12 +214,12 @@ def swap_locator(
     The new version is neither validated nor approved. The locator already in use is a no-op
     (200, `changed: false`, nothing written).
     """
-    expected_version = _parse_if_match(if_match)
+    expected_version = parse_if_match(if_match, "code", "reviewed")
     stale = "the code changed since this swap was based on it"
     with _generate_lock:
         envelope, _ = _envelope(code_id)
         if expected_version != envelope.version:
-            raise _version_conflict(stale, envelope.version)
+            raise version_conflict(stale, envelope.version)
         content = TestCodeContent.model_validate(envelope.content)
         found = next(
             ((po, i) for po in content.page_objects for i, m in enumerate(po.members) if m.name == member), None
@@ -235,7 +229,14 @@ def swap_locator(
         page, index = found
         members = page.members
         current = members[index]
-        inspection = _inspection(content.inspection_id_of(page))
+        if current.broken:
+            raise ApiError(
+                409,
+                "member_broken",
+                f"{member} was not found on the changed page; edit the plan instead of its locator",
+                {"member": member},
+            )
+        inspection = _inspection(current.finding.inspection_id)
         finding = next((f for f in inspection.findings if f.finding_id == current.finding.finding_id), None)
         wanted = (body.strategy.value, tuple(sorted(body.args.items())))
         candidate = next((c for c in (finding.locators if finding else []) if c.identity() == wanted), None)
@@ -248,12 +249,8 @@ def swap_locator(
             )
         if candidate.identity() == (current.strategy.value, tuple(sorted(current.args.items()))):
             return _version(code_id, envelope.version, changed=False)
-        members[index] = Member(
-            name=current.name,
-            finding=current.finding,
-            strategy=candidate.strategy,
-            args=dict(candidate.args),
-            swapped=True,
+        members[index] = current.model_copy(
+            update={"strategy": candidate.strategy, "args": dict(candidate.args), "swapped": True}
         )
         try:
             stored = store.append_version(
@@ -265,12 +262,12 @@ def swap_locator(
                 derived_from=[
                     VersionRef(kind=KIND, id=code_id, version=envelope.version),
                     VersionRef(kind=PLAN, id=content.tp_id, version=content.plan_version),
-                    *(VersionRef(kind="inspection", id=i, version=1) for i in content.inspection_ids),
+                    *(VersionRef(kind="inspection", id=i, version=1) for i in content.cited_inspection_ids),
                 ],
                 expected_version=expected_version,
             )
         except store.ConflictError as exc:
-            raise _version_conflict(stale, exc.current_rev) from exc
+            raise version_conflict(stale, exc.current_rev) from exc
     return _version(code_id, stored.version, changed=True)
 
 
@@ -285,7 +282,7 @@ def approve_code(code_id: str, body: ApproveCodeRequest) -> Approval:
     with _generate_lock:
         envelope, _ = _envelope(code_id)
         if body.version != envelope.version:
-            raise _version_conflict("only the code's current latest version may be approved", envelope.version)
+            raise version_conflict("only the code's current latest version may be approved", envelope.version)
         if body.content_sha256 != envelope.content_sha256:
             raise ApiError(409, "content_mismatch", "content_sha256 does not match the stored version")
         missing = []

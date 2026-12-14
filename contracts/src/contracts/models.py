@@ -584,6 +584,18 @@ class Member(Model):
         exclude_if=lambda v: not v,  # absent when false, so older stored versions keep their hashes
         description="The tester chose this locator (Story 6.5); regeneration keeps it",
     )
+    repaired_from: FindingRef | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,  # absent for code never repaired, so older stored versions keep their hashes
+        description="The plan's FindingRef once a repair (Story 8.5) moved `finding` to a new Inspection; "
+        "regeneration keeps the repair for that plan target",
+    )
+    broken: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,  # absent when false, so older stored versions keep their hashes
+        description="An applied repair found no replacement (Story 8.5): the member keeps its old FindingRef "
+        "and locator, static and live checks skip it with a warning, and its tests fail until the plan is edited",
+    )
 
     @model_validator(mode="after")
     def _args(self) -> "Member":
@@ -600,6 +612,11 @@ class PageObject(Model):
         default=None,
         exclude_if=lambda v: v is None,  # absent for one-page code, so older stored versions keep their hashes
         description="The page's Inspection, set when the code has several pages (Story 6.8)",
+    )
+    repaired_from: str | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,  # absent for code never repaired, so older stored versions keep their hashes
+        description="The plan's Inspection of this page once a repair (Story 8.5) moved it to a new one",
     )
 
     @model_validator(mode="after")
@@ -629,6 +646,12 @@ class TestCodeContent(Model):
     def inspection_ids(self) -> list[str]:
         """Every page's Inspection, the start page first."""
         return [self.inspection_id_of(po) for po in self.page_objects]
+
+    @property
+    def cited_inspection_ids(self) -> list[str]:
+        """Every page's Inspection, then any other Inspection a (broken) member cites (Story 8.5)."""
+        cited = [m.finding.inspection_id for po in self.page_objects for m in po.members]
+        return list(dict.fromkeys([*self.inspection_ids, *cited]))
 
     @model_validator(mode="after")
     def _pages(self) -> "TestCodeContent":
@@ -662,7 +685,7 @@ class TestCodeContent(Model):
                     raise ValueError(f"{case.tc_id} uses unknown member {item.member!r}")
         for po in self.page_objects:
             for m in po.members:
-                if m.finding.inspection_id != self.inspection_id_of(po):
+                if m.finding.inspection_id != self.inspection_id_of(po) and not m.broken:
                     raise ValueError(f"member {m.name} cites another Inspection")
         return self
 
@@ -715,6 +738,11 @@ class ValidationRecord(Model):
     kind: Literal["static", "live"]
     passed: bool
     problems: list[ValidationProblem] = Field(default_factory=list)
+    warnings: list[ValidationProblem] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description="Not failures: broken members (Story 8.5) the check skipped",
+    )
     checked_at: UtcDatetime = Field(default_factory=utc_now)
     counts: list[MemberCount] | None = None
     final_url: str | None = None
@@ -783,6 +811,23 @@ class RepairChoice(Model):
     locator: RepairLocator
 
 
+class RepairAnswer(Model):
+    """The tester's answer for one member (Story 8.4). It sits beside the member's status, candidates
+    and scores, which it never changes, so the evidence and how the member was decided stay visible.
+
+    choice: one of the member's candidates (with its unique locator in `locator`), "none" (the old
+    element is not on the new page) or "skip" (leave it unrepaired for now)."""
+
+    choice: FindingRef | Literal["none", "skip"]
+    locator: RepairLocator | None = Field(default=None, description="The chosen candidate's unique locator")
+
+    @model_validator(mode="after")
+    def _locator(self) -> "RepairAnswer":
+        if (self.locator is not None) != isinstance(self.choice, FindingRef):
+            raise ValueError("locator is set exactly when a candidate is chosen")
+        return self
+
+
 class RepairMember(Model):
     name: str
     page: str = Field(description="class_name of the member's page object")
@@ -792,12 +837,54 @@ class RepairMember(Model):
     candidates: list[RepairCandidate] = Field(default_factory=list, description="Highest score first")
     chosen: RepairChoice | None = None
     affected: list[str] = Field(default_factory=list, description="tc_id of every case that uses the member")
+    answer: RepairAnswer | None = Field(
+        default=None,
+        description="The tester's answer (Story 8.4): any candidate with a unique locator, 'none' or 'skip' for "
+        "an ambiguous member; 'none' (not the same element) or its chosen candidate for a changed one",
+    )
 
     @model_validator(mode="after")
     def _chosen(self) -> "RepairMember":
         if (self.chosen is not None) != (self.status in (MemberStatus.unchanged, MemberStatus.changed)):
             raise ValueError("chosen is set exactly for unchanged and changed members")
+        if self.answer is not None:
+            problem = answer_problem(self, self.answer.choice)
+            if problem:
+                raise ValueError(problem)
+            if isinstance(self.answer.choice, FindingRef):
+                candidate = next(c for c in self.candidates if c.finding == self.answer.choice)
+                answered = (self.answer.locator.strategy, self.answer.locator.args)
+                if answered != (candidate.locator.strategy, candidate.locator.args):
+                    raise ValueError("an answer's locator is its candidate's unique locator")
         return self
+
+    def resolution(self) -> RepairChoice | None:
+        """What the member points at once answers count: a chosen candidate, else the compared choice;
+        None when it stays unrepaired (missing, an unanswered/skipped/'none' ambiguous member, or a
+        changed member answered 'none')."""
+        if self.answer is None:
+            return self.chosen
+        if isinstance(self.answer.choice, FindingRef):
+            return RepairChoice(finding=self.answer.choice, locator=self.answer.locator)
+        return None
+
+
+def answer_problem(member: RepairMember, choice: "FindingRef | str") -> str | None:
+    """Why `choice` can't answer `member` (Story 8.4), or None when it can."""
+    if member.status is MemberStatus.ambiguous:
+        if not isinstance(choice, FindingRef):
+            return None
+        candidate = next((c for c in member.candidates if c.finding == choice), None)
+        if candidate is None:
+            return f"{choice.inspection_id}/{choice.finding_id} is not a candidate of {member.name}"
+        if candidate.locator is None:
+            return f"{choice.finding_id} has no unique locator, so it can't be chosen"
+        return None
+    if member.status is MemberStatus.changed:
+        if choice == "none" or (isinstance(choice, FindingRef) and choice == member.chosen.finding):
+            return None
+        return f"{member.name} is changed: answer 'none' (not the same element) or its matched candidate"
+    return f"{member.name} is {member.status.value}; only ambiguous and changed members take an answer"
 
 
 class RepairPage(Model):
@@ -831,6 +918,27 @@ class RepairContent(Model):
         default_factory=list, description="Elements of the new pages that are no member's candidate"
     )
     flags: list[RepairFlag] = Field(default_factory=list)
+
+
+class CaseToEdit(Model):
+    """A case an applied repair can't fix (Story 8.5): it needs a plan edit."""
+
+    tc_id: str = Field(pattern=r"^tc_\d+$")
+    reason: Literal["goto", "url_contains", "broken_member"]
+    detail: str = Field(description="The moved address's old value, or the broken member's '{page}.{member}'")
+
+
+class RepairApplied(Model):
+    """artifacts/repair/{rep}/applied.json, written once by v1/maintenance (Story 8.5): which exact repair
+    version was approved (G5) and applied, and the code version it produced."""
+
+    repair_id: str
+    repair_version: int = Field(ge=1)
+    repair_sha256: str
+    code: VersionRef = Field(description="The new test_code version")
+    code_sha256: str
+    needs_plan_edit: list[CaseToEdit] = Field(default_factory=list)
+    applied_at: UtcDatetime = Field(default_factory=utc_now)
 
 
 # ---------------------------------------------------------------- model usage & assistant
@@ -882,6 +990,11 @@ class ResponseValidation(Model):
     blocked_count: int = Field(default=0, ge=0)
 
 
+ResponseMode = Literal[
+    "summary", "clarification", "suggestions", "test_plan", "plan_clarification", "plan_revision", "repair_explanation"
+]
+
+
 class AssistantResponse(Model):
     """sessions/{ses}/responses/{resp}.json, written once by utils/agent_loop."""
 
@@ -890,13 +1003,33 @@ class AssistantResponse(Model):
     inspection_id: str | None = None
     feature: str
     created_at: UtcDatetime = Field(default_factory=utc_now)
-    mode: Literal["summary", "clarification", "suggestions", "test_plan", "plan_clarification", "plan_revision"] = (
-        "summary"
-    )
+    mode: ResponseMode = "summary"
     sections: ResponseSections = Field(default_factory=ResponseSections)
     validation: ResponseValidation
     withheld_notice: str | None = Field(default=None, description="Shown when claims were blocked")
     call_ids: list[str] = Field(default_factory=list)
+
+
+class RepairExplanation(Model):
+    """The model's explanation of one flagged repair member (Story 8.3), stored beside the repair in
+    artifacts/repair/{rep}/explanations.json, keyed by "{page}.{member}". It is never part of a repair
+    version, so it can't change what is approved; the model only explains the code-built evidence.
+
+    `status`: explained (at least one grounded claim; some may have been withheld), blocked (every
+    claim was withheld) or unavailable (the model could not be reached; asked again next time)."""
+
+    member: str
+    page: str = Field(description="class_name of the member's page object")
+    repair_version: int = Field(ge=1, description="The repair version whose evidence was explained")
+    evidence_sha256: str = Field(description="Hash of the old element and the scored candidates explained")
+    status: Literal["explained", "blocked", "unavailable"]
+    session_id: str
+    response_id: str | None = Field(default=None, description="The stored AssistantResponse; keys the usage badge")
+    call_ids: list[str] = Field(default_factory=list)
+    sections: ResponseSections = Field(default_factory=ResponseSections)
+    withheld_notice: str | None = Field(default=None, description="Shown when claims were withheld")
+    note: str | None = Field(default=None, description="Plain note when there is no explanation")
+    created_at: UtcDatetime = Field(default_factory=utc_now)
 
 
 # ---------------------------------------------------------------- errors

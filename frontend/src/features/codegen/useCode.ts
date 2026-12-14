@@ -183,5 +183,11 @@ export function useCode(tpId: string, planVersion: number, onNotRenderable: () =
     verify: (code: TestCodeVersion, currentPageOf?: string) => startVerify.mutate({ code, currentPageOf }),
     swap: (code: TestCodeVersion, member: string, body: SwapLocatorRequest) => swap.mutate({ code, member, body }),
     approve: (code: TestCodeVersion) => approve.mutate(code),
+    /** Re-reads the latest version (after a repair appended one, Story 8.6) and follows it. */
+    reload: () => {
+      clearMessages()
+      setViewedVersion(null)
+      return queryClient.invalidateQueries({ queryKey: codeKeys.latest(tpId) })
+    },
   }
 }

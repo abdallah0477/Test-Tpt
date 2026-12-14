@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app.utils import context, store
 from app.utils.errors import ApiError
+from app.v1.usage.averages import Averages, averages
 
 router = APIRouter(prefix="/api/v1/usage", tags=["usage"])
 
@@ -39,6 +40,7 @@ class SessionUsage(Model):
     total_calls: int
     total_tokens: int
     total_response_ms: int
+    averages: Averages
 
 
 def _records(session_id: str) -> list[ModelCallRecord]:
@@ -83,6 +85,7 @@ def session_usage(session_id: str) -> SessionUsage:
         total_calls=len(fresh),
         total_tokens=sum(r.total_tokens or 0 for r in fresh),
         total_response_ms=sum(r.response_ms or 0 for r in fresh),
+        averages=averages(records),
     )
 
 

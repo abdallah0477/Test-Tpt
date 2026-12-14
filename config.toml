@@ -11,7 +11,7 @@ level = "INFO"               # env LOG_LEVEL
 base_url = "http://host.docker.internal:11434"   # env OLLAMA_BASE_URL
 keep_alive = "30m"           # keep the model loaded between calls
 request_timeout_ms = 300000  # one /api/chat call
-hardware = "RTX 3060 Laptop 6GB"  # shown in usage records' `setup` with the Ollama version
+hardware = "Apple M5 24GB"  # shown in usage records' `setup` with the Ollama version
 warmup = true                # health-check + warm-up at backend start (never blocks startup)
 
 [runner]

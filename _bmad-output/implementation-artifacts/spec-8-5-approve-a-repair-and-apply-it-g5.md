@@ -2,7 +2,8 @@
 title: 'Approve a repair and apply it (G5)'
 type: 'feature'
 created: '2026-12-14'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'NO_VCS'
 route: 'dispatch'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.md']
@@ -54,17 +55,26 @@ context: ['{project-root}/_bmad-output/implementation-artifacts/epic-8-context.m
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `contracts/src/contracts/models.py` -- `repaired_from` and the broken mark; applied code version recorded on the repair side.
-- [ ] `backend/app/utils/gates.py` -- G5 requirement.
-- [ ] `backend/app/v1/maintenance/{apply,routes,schemas}.py` -- approve and apply, cases check.
-- [ ] `backend/app/v1/codegen/{build,validate,verify,routes}.py` -- keep repairs on regeneration; handle repaired versions.
-- [ ] `backend/tests/` -- matrix rows; static check and G3 path on an applied version; one-page and two-page code.
+- [x] `contracts/src/contracts/models.py` -- `repaired_from` and the broken mark; applied code version recorded on the repair side.
+- [x] `backend/app/utils/gates.py` -- G5 requirement.
+- [x] `backend/app/v1/maintenance/{apply,routes,schemas}.py` -- approve and apply, cases check.
+- [x] `backend/app/v1/codegen/{build,validate,verify,routes}.py` -- keep repairs on regeneration; handle repaired versions.
+- [x] `backend/tests/` -- matrix rows; static check and G3 path on an applied version; one-page and two-page code.
 
 **Acceptance Criteria:**
 - Given an applied version, when it is statically and live validated on the new pages and G3 approved, then it can run.
 - Given code that was never repaired, then its rendering and hashes are unchanged.
 
 ## Implementation Notes
+
+- Contracts: `Member.repaired_from` (plan FindingRef) and `Member.broken`, `PageObject.repaired_from` (plan Inspection id), `ValidationRecord.warnings`, `CaseToEdit`, `RepairApplied`; all new stored fields use `exclude_if`, so never-repaired code and old records keep their hashes. `TestCodeContent._consistent` lets only a broken member cite another Inspection; `cited_inspection_ids` lists pages' Inspections plus those.
+- `POST /maintenance/repairs/{rep_id}/approve` -> 201 `RepairApplied` (new code VersionRef + hash, `needs_plan_edit`), 200 the same record when that version was applied already. Order: 404 -> applied-already/`repair_applied` -> `content_mismatch` (not latest version or hash) -> `code_changed` -> `nothing_to_apply`/cases check -> G5 -> `gates.require("maintenance.apply")` -> append code (expected_version) -> G2 -> `applied.json` beside the repair. Once applied, answers and rescans of that repair are 409 `repair_applied`.
+- `nothing_to_apply`: no page address, member locator or broken mark would change (moving Inspection ids alone is not a change).
+- A swapped locator survives a repair when the resolution keeps it. Regeneration keeps members by `repaired_from or finding` and repaired pages' new Inspection/address; a target newly planned on a repaired page is added broken on its plan FindingRef until a rescan repairs it. Class/module names stay those of the plan's pages.
+- Broken members: skipped by static/live checks with a `broken_member` warning (record `warnings`, and `CodeWarning`), not sent to the Runner, refused by locator swap (409 `member_broken`), still rendered (tests using them fail honestly).
+- Frontend types are not regenerated here (8.6).
+
+- Verified 2026-12-14 (Apple M5, Docker Desktop): backend 506 passed, 2 skipped, contracts 39, ruff clean, natively and in Linux Docker; Runner 78 passed in the runner image. Real containers on a throwaway data folder: demo code v1 ran 3/3 on the original site; rescan + compare gave sign-in and log-out `changed`, Remember me `ambiguous`, forgot-password `missing`, username/password `unchanged`; answered Remember me (30 days), approved (G5) -> code v2 with identical cases; approve again 200 same version; answer after apply 409 `repair_applied`; v2 static and live passed with a `broken_member` warning; G3 and run on the modified site: tc_2, tc_3 passed, tc_1 failed honestly (forgot-password link gone).
 
 ## Spec Change Log
 

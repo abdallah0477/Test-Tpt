@@ -1,0 +1,200 @@
+// Code panel (Story 6.6), directly below the Test plan panel: generate -> clarify (in the plan
+// panel) -> validate -> verify on page -> swap locators -> approve (G2). The code itself is
+// read-only, and only the latest version can be acted on.
+import { useState } from 'react'
+import type { TestPlanVersion, ValidationProblem, ValidationRecord } from '../../api/types'
+import { AssistantProgress } from '../assistant/AssistantProgress'
+import { CodeFiles, type LineFocus } from './CodeFiles'
+import { MembersTable } from './MembersTable'
+import { useCode } from './useCode'
+
+function checkStatus(record: ValidationRecord | null): string {
+  if (!record) return 'not run'
+  if (record.passed) return 'passed'
+  const count = (record.problems ?? []).length
+  return `failed (${count} ${count === 1 ? 'problem' : 'problems'})`
+}
+
+interface CodePanelProps {
+  tpId: string
+  /** The latest plan version: code is only generated from it, once it has G1. */
+  plan: TestPlanVersion
+  /** Starts the plan's clarification; false when nothing is left to ask about. */
+  startClarify: () => boolean
+}
+
+export function CodePanel({ tpId, plan, startClarify }: CodePanelProps) {
+  const code = useCode(tpId, plan.version, startClarify)
+  const [expanded, setExpanded] = useState(false)
+  const [activePath, setActivePath] = useState<string | null>(null)
+  const [focus, setFocus] = useState<(LineFocus & { version: number }) | null>(null)
+
+  const shown = code.shown
+  const staticRecord = code.records?.static ?? null
+  const liveRecord = code.records?.live ?? null
+  const problems = [
+    ...(staticRecord?.problems ?? []).map((problem) => ({ kind: 'Static', problem })),
+    ...(liveRecord?.problems ?? []).map((problem) => ({ kind: 'Live', problem })),
+  ]
+  const passed = [staticRecord, liveRecord].every((r) => r?.passed && r.content_sha256 === shown?.content_sha256)
+
+  function openProblem(problem: ValidationProblem) {
+    if (!shown || !problem.file) return
+    setActivePath(problem.file)
+    setFocus({ path: problem.file, line: problem.line ?? null, version: shown.version })
+  }
+
+  return (
+    <section className={expanded ? 'code-panel code-panel-expanded' : 'code-panel'} aria-labelledby="code-panel-title">
+      <div className="test-plan-head">
+        <h2 id="code-panel-title" className="section-title">
+          Code
+        </h2>
+        {code.latest && code.latest.versions.length > 1 && (
+          <label className="test-plan-version-picker">
+            Code version
+            <select
+              value={code.viewedVersion ?? ''}
+              onChange={(e) => code.setViewedVersion(Number(e.target.value))}
+              disabled={code.busy}
+            >
+              {code.latest.versions.map((v) => (
+                <option key={v} value={v}>
+                  v{v}
+                  {v === code.latest?.version ? ' (latest)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {shown && (
+          <button type="button" className="btn btn-small" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
+            Expand
+          </button>
+        )}
+        <button
+          type="button"
+          className={shown ? 'btn' : 'btn btn-primary'}
+          disabled={!plan.approved || code.busy}
+          onClick={code.generate}
+        >
+          {code.generating ? 'Generating…' : 'Generate code'}
+        </button>
+      </div>
+
+      {!plan.approved && (
+        <p className="muted">Approve version {plan.version} of the test plan (G1) to generate code from it.</p>
+      )}
+      {code.message && (
+        <p className="field-error plan-error" role="alert">
+          {code.message}
+        </p>
+      )}
+      {code.notice && (
+        <p className="muted" role="status">
+          {code.notice}
+        </p>
+      )}
+
+      {shown && (
+        <>
+          {!code.isLatest && (
+            <p className="notice" role="note">
+              Viewing code version {shown.version} of {code.latest?.version}. Older versions are read-only.
+            </p>
+          )}
+          {shown.content.plan_version < plan.version && (
+            <p className="notice" role="note">
+              This code was generated from plan version {shown.content.plan_version}; the latest plan is version{' '}
+              {plan.version}.
+            </p>
+          )}
+
+          <CodeFiles
+            files={shown.files}
+            activePath={activePath}
+            onSelect={setActivePath}
+            focus={focus?.version === shown.version ? focus : null}
+          />
+
+          <h3>Members</h3>
+          <MembersTable
+            members={shown.content.page_objects[0]?.members ?? []}
+            inspectionId={shown.content.inspection_id}
+            live={liveRecord}
+            editable={code.isLatest}
+            busy={code.busy}
+            onSwap={(member, locator) => code.swap(shown, member, locator)}
+          />
+
+          {(shown.warnings ?? []).length > 0 && (
+            <>
+              <h3>Warnings</h3>
+              <ul className="code-warnings">
+                {(shown.warnings ?? []).map((w) => (
+                  <li key={`${w.code}-${w.member}`}>
+                    <code>{w.member}</code>: {w.message} ({w.code})
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          <h3>Checks</h3>
+          <ul className="code-checks">
+            <li>Static check: {checkStatus(staticRecord)}</li>
+            <li>Live check: {checkStatus(liveRecord)}</li>
+            {liveRecord?.browser_ms != null && <li>Browser time: {(liveRecord.browser_ms / 1000).toFixed(1)} s</li>}
+          </ul>
+
+          {code.verifyVersion === shown.version && <AssistantProgress job={code.events} />}
+
+          {problems.length > 0 && (
+            <ul className="code-problems" aria-label="Problems">
+              {problems.map(({ kind, problem }, index) => {
+                const where = problem.file ? `${problem.file}${problem.line ? `:${problem.line}` : ''} ` : ''
+                const text = `${kind}: ${where}${problem.message} (${problem.rule})`
+                return (
+                  <li key={index}>
+                    {problem.file ? (
+                      <button type="button" className="finding-link code-problem" onClick={() => openProblem(problem)}>
+                        {text}
+                      </button>
+                    ) : (
+                      <span>{text}</span>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+
+          {code.isLatest && (
+            <div className="test-plan-actions goal-actions">
+              <button type="button" className="btn" disabled={code.busy} onClick={() => code.validate(shown)}>
+                {code.validating ? 'Validating…' : 'Validate'}
+              </button>
+              <button type="button" className="btn" disabled={code.busy} onClick={() => code.verify(shown)}>
+                {code.verifying ? 'Verifying…' : 'Verify on page'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={code.busy || !passed || shown.approved}
+                onClick={() => code.approve(shown)}
+              >
+                Approve (G2)
+              </button>
+            </div>
+          )}
+
+          {shown.approved && (
+            <p className="banner banner-complete" role="status">
+              Code version {shown.version} approved (G2)
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  )
+}

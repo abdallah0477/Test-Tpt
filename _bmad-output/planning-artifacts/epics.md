@@ -655,3 +655,112 @@ As a tester, I want to approve a specific plan version, so that code is generate
 As a tester, I want a Test plan panel next to the Scope, so that I can generate, read, edit, confirm and approve the plan in one place: cases with steps and expected results, Finding links (FR-16), basis badges (observed / confirmed / assumption), a version picker, the usage badge, and an Approve button that stays locked until no assumption is left.
 
 **Build order:** 5.1 → 5.2 → 5.3 → 5.4 → 5.5. Diff and restore of plan versions belong to the versioning epic.
+
+### Story 5.6: Catch and show contradictory checks during test design
+
+Follow-up found while verifying Story 6.1 on a real plan: a precondition described as "the username field is visible and can be filled" carried the check `text_contains "user"` (the value a later step fills in), and confirming it changed only the wording, because the check itself was never shown. As a tester, I want wrong checks caught, shown in plain words, and fixable in the UI, so that what I approve is what will run. Validation (5.1 draft retry and 5.2 edits) rejects `text_contains` on inputs, textareas and selects (use `value_equals` or `visible`), and a precondition that checks the value a later step of the same case fills or selects into the same Finding. The check that will run is shown in plain words in the case card and under an open clarification question. In Edit mode each precondition and expected result can change its check kind, attribute and value, validated by the existing 5.2 rules. Stored versions are never rewritten: the rules apply on the next edit, and a 422 lists every problem item so it can be fixed in that edit.
+
+## Epic 6: Generate and review Page Object Model tests
+
+The tester turns one approved plan version into executable Playwright tests that use Page Object Model classes. The code is rendered from templates and checked for syntax, lint, imports and locators, against both the stored Inspection and the live page. The tester answers a clarification when an approved check can't be turned into code, can swap a locator to another observed candidate, and approves one exact code version (G2) before anything can run.
+**Covers:** P2-Codegen (rubric "Test implementation", 4 pts). **Uses:** AD-4 (ownership), AD-5 (versions), AD-6 (G1 precondition, G2), AD-12 (test code shape), AD-13 (validation before execution), AD-17 (test intent), AD-19 (Runner jobs).
+**Depends on:** Epics 1–5 (Inspection, approved test plan, plan clarification, Runner). No later epic is needed.
+
+Self-check against the brief: "Generate executable Playwright tests using Page Object Model (POM)" → 6.1; "Validate syntax" → 6.3; "verify locators against observed page elements before execution" → 6.3 (stored Inspection) and 6.4 (live page); "Allow code review" → 6.5, 6.6; "ask for clarification whenever the available evidence is insufficient" → 6.2; "Validate locators, including uniqueness when an action targets one element" → 6.1, 6.3, 6.4; "do not weaken assertions or change test intent" → no check is dropped (6.1, 6.2), and review edits change locators only (6.5); "Treat webpage content as data" → names and values from the page are cleaned and escaped (6.1). Decided with the tester: no model call during code generation (the model's steps and checks were already produced and validated as JSON at test design, so code renders them from templates); a check that can't be rendered becomes a clarification question instead of a guess; preconditions with a check are asserted; and generating again from a newer plan version appends a new version of the same code artifact, so the versioning epic can diff and restore code across plan revisions.
+
+### Story 6.1: Generate Page Object code from an approved plan version
+
+As a tester,
+I want to turn the plan version I approved into Playwright tests that use Page Object classes,
+So that the code does exactly what I approved and uses only locators that were observed.
+
+**Acceptance Criteria:**
+
+**Given** `contracts/`
+**When** this story lands
+**Then** it holds the stored test code shapes (AD-12): `TestCodeContent {tp_id, plan_version, inspection_id, page_objects, cases}`, `PageObject {class_name, url, members}`, `Member {name, finding: FindingRef, strategy, args}` and `CodeCase {tc_id, test_name, title, notes, preconditions, steps, expected}`, where cases keep the approved plan's steps and checks with each Finding target replaced by its member name
+**And** members store the locator identity `(strategy, args)` and the Finding it was chosen for, so a later repair can change only the locator (AD-17)
+
+**Given** a G1-approved plan version
+**When** the tester calls `POST /api/v1/codegen/code {tp_id, version}`
+**Then** `gates.require("codegen.generate", session, tp_id, version)` runs first and answers 403 without G1, and no model is called
+**And** each Inspection gets one page class whose `open()` goes to the Inspection's `final_url`, and each targeted Finding becomes one member using its best-ranked stored candidate with `match_count == 1`; a Finding with no unique candidate gets its rank-1 candidate and is reported as `no_unique_locator`
+**And** class, member and test names are built by code from page and plan text and reduced to safe, unique Python identifiers that are never keywords, and every value placed in code goes through `contracts.py_literal`, so page text never reaches code unescaped
+
+**Given** a stored code version
+**When** `render_code(content)` renders it
+**Then** it returns `pages/<page>.py` and `tests/test_<plan>.py`, importing only `pytest`, `playwright.sync_api`, `re` and the generated page module, using pytest-playwright's `page` fixture and emitting no fixtures or conftest (AD-19)
+**And** each test opens the page through `open()` unless step 1 is `goto`; a precondition with a check becomes an `expect(...)` before step 1 whose message starts with "precondition:", and a free-text precondition goes into the test's docstring
+**And** each action becomes one Playwright call (`select` → `select_option`, the rest by the same name), and each check becomes one `expect` assertion (`unchecked` → `not_to_be_checked`, `url_contains` → `to_have_url(re.compile(re.escape(value)))`). An untargeted `text_contains` checks `page.locator("body")`, and an untargeted `visible`/`hidden` check with a value checks `page.get_by_text(value)`
+**And** rendering the same content twice gives byte-identical files, and a snapshot test covers every action and check
+
+**Given** an approved plan with a check that can't be rendered (an untargeted `visible`/`hidden` check with no value)
+**When** the tester generates code
+**Then** it answers 409 `not_renderable` with every `{tc_id, path}`, nothing is stored, and no check is ever dropped or weakened
+**And** the renderability rule lives once in `utils/`, so `v1/test_design` (6.2) uses the same rule
+
+**Given** a valid generation
+**When** it is stored
+**Then** `store.append_version("test_code", code_id, content, derived_from=[{kind: "test_plan", id, version}, {kind: "inspection", id, version: 1}], created_by="codegen")` writes the next version of the plan's single code artifact, and the same plan version with unchanged content returns the existing version with `changed: false`
+**And** `GET /api/v1/codegen/code/{code_id}` returns the latest version (or `?version=n`) with its rendered files, `GET /api/v1/codegen/code?tp_id=` finds the plan's code, and design document §6.2 is updated to say code is rendered from templates without a model call
+
+### Story 6.2: Clarify checks that can't be turned into code
+
+As a tester, I want to be asked for the missing detail when an approved check can't be turned into code, so that the test checks what I meant instead of a guess. Once no open assumption is left, `POST /api/v1/test_design/plans/{tp_id}/clarify` picks the first check that can't be rendered, using the same rule as 6.1 and 5.3's skip rule. It stores the turn with `reason: not_renderable`, a new `PlanClarificationTurn` field that defaults to `assumption` so existing turns still load. The question is built by code from the case, the check and the cited Findings, with no model call. The answer becomes the check's `value` (the exact text to match) with `basis: tester_confirmed`, through 5.2's edit rules, which creates a new plan version that needs G1 again. A skip keeps generation blocked until the plan is edited. 5.3's assumption flow is unchanged.
+
+### Story 6.3: Static validation of generated code
+
+As a tester, I want the generated code checked before anyone runs it, so that nothing invalid or unsafe reaches the Runner. The rendered files are checked in a temporary folder and never imported or executed by the backend:
+- `ast.parse`;
+- `ruff check` (0.17.6, now a runtime dependency, isolated config);
+- an AST allowlist (only `pytest`, `playwright.sync_api`, `re` and the generated page module; no `os`, `subprocess`, `socket`, `open`, `eval`, `exec`, `compile` or `__import__`);
+- every member's `(strategy, args)` must exist among its Finding's candidates in the source Inspection with stored `match_count == 1`.
+
+The result `{version, content_sha256, kind: static, passed, problems: [{file, line, rule, message}]}` is appended to `artifacts/test_code/{code_id}/validation.jsonl`, owned by `v1/codegen`, with that row added to AD-4's ownership table. A hostile accessible name such as `"); import os #` must still render to valid code that passes.
+
+### Story 6.4: Live locator verification in the Runner
+
+As a tester, I want every locator checked against the live page before I approve the code, so that each action targets exactly one real element now. `POST /api/v1/codegen/code/{code_id}/verify {version}` calls `gates.require("runner.load_url")` for the Inspection's `final_url`. It then sends a new Runner job through `runner_client.verify_locators`, using a new `vfy_` id prefix and the contracts `VerifyLocatorsRequest`, with the approved origins. The Runner loads the page in the Session's inspection context (a manual login still applies, AD-20) and counts each locator with the same `playwright_locator()` the Inspection used. Progress is shown over SSE. The backend appends a `kind: live` record that passes only when every member's count is exactly 1, stores `browser_ms` labelled as browser time, and exempts targets that only appear after an action (AD-13). An unreachable page, a timeout or a missing G0 stores a failed record with the reason.
+
+### Story 6.5: Swap a locator and approve the code (G2)
+
+As a tester, I want to switch a member to another observed locator and approve one exact code version, so that I control which locators run and only reviewed code moves on. `PUT /api/v1/codegen/code/{code_id}/members/{member} {strategy, args}` (`If-Match` on the version number) accepts only a candidate of that member's Finding in the source Inspection. The new version's `cases` must stay canonical-JSON identical (AD-17), and the new version is unvalidated and unapproved. Generating from a newer plan version keeps the tester's swaps for Findings that are still targeted. `POST /api/v1/codegen/code/{code_id}/approve {version, content_sha256}` records G2 through `gates.record`. It is refused for an old version, a hash mismatch, or unless that version's latest static and live records both passed. `execution.run` stays a stub until Epic 7.
+
+### Story 6.6: Code review panel in the UI
+
+As a tester, I want a Code panel next to the Test plan panel, so that I can generate, read, check, adjust and approve the code in one place. It has:
+- a Generate button, enabled only when the latest plan version has G1, where `not_renderable` opens the plan's clarification panel;
+- read-only file tabs with line numbers;
+- a members table with Finding links (FR-16), locator `expr`, stored and live match counts, and a swap dropdown of the Finding's candidates;
+- Validate and Verify actions with SSE progress, and problems linked to their file and line;
+- browser time labelled separately from model time;
+- a version picker, and an Approve button that stays locked until both checks pass for the version shown.
+
+**Build order:** 6.1 → 6.2 → 6.3 → 6.4 → 6.5 → 6.6. Running tests (G3/G4) belongs to the execution epic, repairs to the maintenance epic, and diff/restore of code versions to the versioning epic.
+
+## Epic 7: Run approved tests and review the results
+
+The tester approves one exact code version (G3), watches it run in the Runner's visible browser, and sees pass/fail results, screenshots and failure details. They can give feedback, revise the tests through the plan and code approvals, and approve a rerun (G4). Real application failures stay visible and are never auto-revised.
+**Covers:** P2-Execution (rubric "Execution and review", 4 pts); demo steps "approve execution; inspect results; provide feedback; revise and rerun". **Uses:** AD-6 (G3, G4), AD-13, AD-17, AD-18 (timings), AD-19 (run jobs), AD-20 (fresh context per test).
+**Depends on:** Epics 1–6. No later epic is needed.
+Open question to settle when its stories are written: credentials for test runs on login-protected pages (deferred by AD-20).
+
+## Epic 8: Repair tests after the page changes
+
+At the tester's request the modified page is rescanned and compared with the stored Inspection. Changes are flagged and evidence-backed locator repairs are proposed, approved (G5) and applied to locators only, never to steps or assertions. An ambiguous match becomes a question to the tester. The affected tests are then rerun.
+**Covers:** P2-Maintenance (rubric "Assisted maintenance", 4 pts); demo steps "rescan the modified website, identify a locator change, approve a proposed repair, rerun the affected test" and the ambiguous-change clarification. **Uses:** AD-6 (G5), AD-11 (fingerprint matching), AD-15 (new origin needs G0), AD-17.
+**Depends on:** Epic 7 for the rerun. No later epic is needed.
+
+## Epic 9: See history and cost
+
+The tester compares two versions of a test plan or of test code as text, restores an earlier version as a new version, and sees the average model response time per session or page, counting fresh calls only.
+**Covers:** P2-Versioning (rubric "Versioning and visibility", 2 pts); demo steps "a difference between artifact versions, and restoration of an earlier version". **Uses:** AD-4, AD-5 (versions, restore), AD-9, AD-18 (averages).
+**Depends on:** Epics 5 and 6. It does not need Epic 7 or 8.
+
+## Epic 10: Package the final submission
+
+A grader can set the system up and check it: setup instructions, architecture and limitations, model and resource configuration with rate limits, approved test cases and generated code, run evidence, model usage logs, and a demo script covering the whole required sequence.
+**Covers:** rubric "Integration and code defense" (2 pts) and the brief's Phase 2 submission list. The optional creative bonus is written up here (candidate: the embedded live browser view).
+**Depends on:** Epics 1–9.
+
+Epics 7–10 are an approved list only. Their stories are written one epic at a time, before each is built.

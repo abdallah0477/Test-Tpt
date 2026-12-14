@@ -2,11 +2,13 @@
 // Reuses useJobEvents (via useTestPlanJob) for generate/clarify, FindingLink for every Finding
 // reference, and UsagePanel as-is (mounted elsewhere in the side area; it already covers
 // test_design model calls). Editing, clarifying and approving only ever act on the latest version.
+// The Code panel (Story 6.6) is rendered directly below, for the plan shown here.
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { listPlans, startClarify, startPlan } from '../../api/testDesign'
 import type { EditTestCase, PlanClarificationTurn, Session, TestCase } from '../../api/types'
 import { AssistantProgress } from '../assistant/AssistantProgress'
+import { CodePanel } from '../codegen/CodePanel'
 import { PlanClarificationPanel } from './PlanClarificationPanel'
 import { TestCaseCard } from './TestCaseCard'
 import { useTestPlanJob } from './useTestPlanJob'
@@ -59,10 +61,24 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
 
   const clarifyJob = useTestPlanJob(async (data) => {
     if (!activeTpId) return
-    await editing.addTurn(data.result_id)
+    // a not-renderable question is already stored; an assumption's response still has to be
+    if (data.result_kind === 'clarification_turn') editing.reloadTurns()
+    else await editing.addTurn(data.result_id)
   })
 
   const busy = editing.saving || editing.answering || editing.skipping || editing.approving
+  const clarifiable = editing.openAssumptionCount + editing.openUnrenderableCount > 0
+
+  function clarify() {
+    if (activeTpId) void clarifyJob.start(() => startClarify(activeTpId))
+  }
+
+  /** The Code panel's answer to `not_renderable`: ask about the check here, in the plan panel. */
+  function clarifyForCode(): boolean {
+    if (!clarifiable) return false
+    clarify()
+    return true
+  }
 
   function startEdit() {
     if (!editing.shown) return
@@ -110,120 +126,135 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
 
   const shown = editing.shown
   const approvalTarget = editing.approval?.target
-  const approvedForShown =
+  const approvedAt =
     shown !== null && approvalTarget !== undefined && 'version' in approvalTarget && approvalTarget.version === shown.version
+      ? editing.approval?.approved_at
+      : undefined
 
   return (
-    <section className="test-plan-panel" aria-labelledby="test-plan-title">
-      <div className="test-plan-head">
-        <h2 id="test-plan-title" className="section-title">
-          Test plan
-        </h2>
-        {editing.versions.length > 1 && (
-          <label className="test-plan-version-picker">
-            Version
-            <select
-              value={editing.viewedVersion ?? ''}
-              onChange={(e) => editing.setViewedVersion(Number(e.target.value))}
-              disabled={editMode}
+    <>
+      <section className="test-plan-panel" aria-labelledby="test-plan-title">
+        <div className="test-plan-head">
+          <h2 id="test-plan-title" className="section-title">
+            Test plan
+          </h2>
+          {editing.versions.length > 1 && (
+            <label className="test-plan-version-picker">
+              Version
+              <select
+                value={editing.viewedVersion ?? ''}
+                onChange={(e) => editing.setViewedVersion(Number(e.target.value))}
+                disabled={editMode}
+              >
+                {editing.versions.map((v) => (
+                  <option key={v} value={v}>
+                    v{v}
+                    {v === editing.latestVersion ? ' (latest)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {activeTpId === null && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!sessionId || scopeCount === 0 || generateJob.running}
+              onClick={() => sessionId && generateJob.start(() => startPlan(sessionId))}
             >
-              {editing.versions.map((v) => (
-                <option key={v} value={v}>
-                  v{v}
-                  {v === editing.latestVersion ? ' (latest)' : ''}
-                </option>
+              Generate test plan
+            </button>
+          )}
+        </div>
+
+        <AssistantProgress job={generateJob.events} />
+        {(generateJob.error || clarifyJob.error || editing.message || editing.loadError) && (
+          <p className="field-error plan-error" role="alert">
+            {generateJob.error ?? clarifyJob.error ?? editing.message ?? editing.loadError}
+          </p>
+        )}
+
+        {activeTpId === null && scopeCount === 0 && <p className="muted">Select Findings into the Scope to design a test plan.</p>}
+
+        {activeTpId !== null && editing.isLoading && <p className="muted">Loading test plan...</p>}
+
+        {shown && (
+          <>
+            {!editing.isLatest && (
+              <p className="notice" role="note">
+                Viewing version {shown.version} of {editing.latestVersion}. Only the latest version can be edited, clarified or
+                approved.
+              </p>
+            )}
+            <ul className="plan-cases">
+              {shown.content.cases.map((tc, index) => (
+                <TestCaseCard
+                  key={tc.tc_id}
+                  testCase={tc}
+                  number={index + 1}
+                  draft={editMode ? (draftCases?.find((d) => d.tc_id === tc.tc_id) ?? undefined) : undefined}
+                  onChange={editMode ? (next) => patchCase(tc.tc_id, next) : undefined}
+                />
               ))}
-            </select>
-          </label>
-        )}
-        {activeTpId === null && (
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!sessionId || scopeCount === 0 || generateJob.running}
-            onClick={() => sessionId && generateJob.start(() => startPlan(sessionId))}
-          >
-            Generate test plan
-          </button>
-        )}
-      </div>
+            </ul>
 
-      <AssistantProgress job={generateJob.events} />
-      {(generateJob.error || clarifyJob.error || editing.message || editing.loadError) && (
-        <p className="field-error" role="alert">
-          {generateJob.error ?? clarifyJob.error ?? editing.message ?? editing.loadError}
-        </p>
-      )}
-
-      {activeTpId === null && scopeCount === 0 && <p className="muted">Select Findings into the Scope to design a test plan.</p>}
-
-      {activeTpId !== null && editing.isLoading && <p className="muted">Loading test plan...</p>}
-
-      {shown && (
-        <>
-          {!editing.isLatest && (
-            <p className="notice" role="note">
-              Viewing version {shown.version} of {editing.latestVersion}. Only the latest version can be edited, clarified or
-              approved.
-            </p>
-          )}
-          <ul className="plan-cases">
-            {shown.content.cases.map((tc, index) => (
-              <TestCaseCard
-                key={tc.tc_id}
-                testCase={tc}
-                number={index + 1}
-                draft={editMode ? (draftCases?.find((d) => d.tc_id === tc.tc_id) ?? undefined) : undefined}
-                onChange={editMode ? (next) => patchCase(tc.tc_id, next) : undefined}
-              />
-            ))}
-          </ul>
-
-          {editing.isLatest && (
-            <div className="test-plan-actions goal-actions">
-              {!editMode ? (
-                <button type="button" className="btn" onClick={startEdit} disabled={busy}>
-                  Edit
+            {editing.isLatest && (
+              <div className="test-plan-actions goal-actions">
+                {!editMode ? (
+                  <button type="button" className="btn" onClick={startEdit} disabled={busy}>
+                    Edit
+                  </button>
+                ) : (
+                  <>
+                    <button type="button" className="btn btn-primary" onClick={saveEdit} disabled={editing.saving}>
+                      Save
+                    </button>
+                    <button type="button" className="btn" onClick={cancelEdit} disabled={editing.saving}>
+                      Cancel
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={editMode || busy || !clarifiable || editing.hasOpenTurn || clarifyJob.running}
+                  onClick={clarify}
+                >
+                  {editing.openAssumptionCount === 0 && editing.openUnrenderableCount > 0
+                    ? 'Clarify next check'
+                    : 'Clarify next assumption'}
                 </button>
-              ) : (
-                <>
-                  <button type="button" className="btn btn-primary" onClick={saveEdit} disabled={editing.saving}>
-                    Save
-                  </button>
-                  <button type="button" className="btn" onClick={cancelEdit} disabled={editing.saving}>
-                    Cancel
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="btn"
-                disabled={editMode || busy || editing.openAssumptionCount === 0 || editing.hasOpenTurn || clarifyJob.running}
-                onClick={() => activeTpId && clarifyJob.start(() => startClarify(activeTpId))}
-              >
-                Clarify next assumption
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={editMode || busy || editing.assumptionCount > 0}
-                onClick={() => editing.approve()}
-              >
-                Approve (G1)
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={editMode || busy || editing.assumptionCount > 0}
+                  onClick={() => editing.approve()}
+                >
+                  Approve (G1)
+                </button>
+              </div>
+            )}
 
-          {approvedForShown && editing.approval?.approved_at && (
-            <p className="banner banner-complete" role="status">
-              Approved (G1) at {new Date(editing.approval.approved_at).toLocaleString()}
-            </p>
-          )}
+            {shown.approved && (
+              <p className="banner banner-complete" role="status">
+                Approved (G1){approvedAt && ` at ${new Date(approvedAt).toLocaleString()}`}
+              </p>
+            )}
 
-          <AssistantProgress job={clarifyJob.events} />
-          <PlanClarificationPanel turns={editing.turns} busy={busy} onAnswer={answerTurn} onSkip={skipTurn} />
-        </>
+            <AssistantProgress job={clarifyJob.events} />
+            <PlanClarificationPanel
+              turns={editing.turns}
+              content={editing.latest?.content}
+              busy={busy}
+              onAnswer={answerTurn}
+              onSkip={skipTurn}
+            />
+          </>
+        )}
+      </section>
+      {activeTpId !== null && editing.latest && (
+        <CodePanel key={activeTpId} tpId={activeTpId} plan={editing.latest} startClarify={clarifyForCode} />
       )}
-    </section>
+    </>
   )
 }

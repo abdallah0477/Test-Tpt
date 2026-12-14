@@ -24,6 +24,7 @@ from app.utils.gates import GateError
 from app.utils.log import setup_logging
 from app.v1.assistant import jobs as assistant_jobs
 from app.v1.assistant.routes import router as assistant_router
+from app.v1.codegen.routes import router as codegen_router
 from app.v1.inspection import jobs as inspection_jobs
 from app.v1.inspection.routes import router as inspection_router
 from app.v1.session.routes import router as session_router
@@ -128,6 +129,7 @@ app.include_router(inspection_router)
 app.include_router(assistant_router)
 app.include_router(usage_router)
 app.include_router(test_design_router)
+app.include_router(codegen_router)
 
 
 # ---------------------------------------------------------------- OpenAPI

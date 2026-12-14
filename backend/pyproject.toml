@@ -10,12 +10,12 @@ dependencies = [
     "uvicorn==0.54.0",
     "sse-starlette==3.7.0",
     "httpx==0.28.1",
+    "ruff==0.17.6",
 ]
 
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
-    "ruff==0.17.6",
 ]
 
 [tool.uv]

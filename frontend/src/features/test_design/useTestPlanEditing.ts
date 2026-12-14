@@ -3,7 +3,7 @@
 // and approve. Mirrors useSessionEditing.ts's conflict handling, keyed on plan version instead of rev.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { errorCode, errorMessage } from '../../api/client'
+import { errorCode, errorMessage, problemLines } from '../../api/client'
 import {
   addPlanClarification,
   answerPlanClarification,
@@ -57,6 +57,12 @@ export function openAssumptionCount(content: TestPlanContent, turns: PlanClarifi
   return count
 }
 
+/** Unrenderable checks not excluded by a skip turn: `/clarify` asks about these once no assumption is open. */
+export function openUnrenderableCount(plan: TestPlanVersion, turns: PlanClarificationTurn[]): number {
+  const skipped = new Set(turns.filter((t) => t.skipped).map((t) => `${t.tc_id}/${t.path}`))
+  return plan.unrenderable.filter((item) => !skipped.has(`${item.tc_id}/${item.path}`)).length
+}
+
 export function useTestPlanEditing(tpId: string | null) {
   const queryClient = useQueryClient()
   const [viewedVersion, setViewedVersion] = useState<number | null>(null) // null = follow the latest version
@@ -99,7 +105,8 @@ export function useTestPlanEditing(tpId: string | null) {
       setMessage(PLAN_CONFLICT_MESSAGE)
       if (tpId) void queryClient.invalidateQueries({ queryKey: planKeys.one(tpId) })
     } else {
-      setMessage(`Could not save: ${errorMessage(error)}`)
+      // a 422 invalid_plan lists every problem item, so the tester can fix them all in one edit
+      setMessage([`Could not save: ${errorMessage(error)}`, ...problemLines(error)].join('\n'))
     }
   }
 
@@ -138,14 +145,16 @@ export function useTestPlanEditing(tpId: string | null) {
     onError: (error) => setMessage(`Could not skip: ${errorMessage(error)}`),
   })
 
+  function reloadTurns() {
+    if (tpId) void queryClient.invalidateQueries({ queryKey: planKeys.clarification(tpId) })
+  }
+
   const addTurn = useMutation({
     mutationFn: (responseId: string) => {
       if (!tpId) throw new Error('the plan is not loaded yet')
       return addPlanClarification(tpId, responseId)
     },
-    onSuccess: () => {
-      if (tpId) void queryClient.invalidateQueries({ queryKey: planKeys.clarification(tpId) })
-    },
+    onSuccess: reloadTurns,
     onError: (error) => setMessage(`Could not store the question: ${errorMessage(error)}`),
   })
 
@@ -155,7 +164,10 @@ export function useTestPlanEditing(tpId: string | null) {
       return approvePlan(tpId, { version: latest.version, content_sha256: latest.content_sha256 })
     },
     onMutate: () => setMessage(null),
-    onSuccess: (result) => setApproval(result),
+    onSuccess: (result) => {
+      setApproval(result) // only for the time shown; "approved" itself is read from the plan
+      if (tpId) return queryClient.invalidateQueries({ queryKey: planKeys.one(tpId) })
+    },
     onError: onConflict,
   })
 
@@ -173,7 +185,9 @@ export function useTestPlanEditing(tpId: string | null) {
     turns,
     assumptionCount: shown ? assumptionCount(shown.content) : 0,
     openAssumptionCount: latest ? openAssumptionCount(latest.content, turns) : 0,
+    openUnrenderableCount: latest ? openUnrenderableCount(latest, turns) : 0,
     hasOpenTurn: hasOpenTurn(turns),
+    reloadTurns,
     message,
     clearMessage: () => setMessage(null),
     saving: edit.isPending,

@@ -69,3 +69,15 @@ def test_reinspect_and_close(client, tmp_path, base_url):
 def test_rejects_unsafe_job_id(client, base_url):
     response = client.post("/inspect", json=body("../escape", base_url + "/login.html", base_url))
     assert response.status_code == 422
+
+
+def test_verify_locators(client, tmp_path, base_url):
+    request = body("vfy_api1", base_url + "/duplicates.html", base_url)
+    request["locators"] = [{"member": "email_input", "strategy": "label", "args": {"text": "Email address"}}]
+    response = client.post("/verify_locators", json=request)
+    assert response.status_code == 202
+    assert response.json() == {"job_id": "vfy_api1", "queue_position": 0}
+    out = wait_done(tmp_path, "vfy_api1")
+    assert json.loads((out / "result.json").read_text())["counts"] == [{"member": "email_input", "match_count": 1}]
+    assert client.post("/verify_locators", json=request).status_code == 409
+    assert client.post("/verify_locators", json={**request, "job_id": "../escape"}).status_code == 422

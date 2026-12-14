@@ -24,7 +24,9 @@ select need a `value`; press needs a key name such as Enter or Tab; goto's `valu
 enabled, disabled, checked, unchecked, text_contains, value_equals, attribute_equals, url_contains. Use \
 `finding_id` when the result is an element in the findings data; when it is something not in the data (an \
 error message, a success notice), leave `finding_id` null and say what it is in `description`. \
-attribute_equals needs `attribute` and `value`; url_contains has no finding_id.
+attribute_equals needs `attribute` and `value`; url_contains has no finding_id. \
+Never use text_contains on an input, textarea or select (use value_equals or visible), and never let a \
+precondition check the value a later step fills or selects into the same field (check visible instead).
 Make expected results meaningful: they must check the behaviour the goal is about, not just that an element \
 exists. Never invent finding_ids. Use the tester's answers in the history data as requirements."""
 

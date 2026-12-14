@@ -98,6 +98,7 @@ Dependency rule: `v1/*` → `utils/*` → `contracts/`, and `runner/` → `contr
 | `inspections/{ins}/inspection.json` + blobs | `v1/inspection` (imports Runner output) | write_once, at terminal status |
 | `artifacts/test_plan/{tp}/v{n}.json` | `v1/test_design` (edits), `v1/versions` (restore) | append_version |
 | `artifacts/test_code/{code}/v{n}.json` | `v1/codegen`, `v1/maintenance` (repair), `v1/versions` (restore) | append_version |
+| `artifacts/test_code/{code}/validation.jsonl` | `v1/codegen` | append_jsonl |
 | `artifacts/repair/{rep}/v{n}.json` | `v1/maintenance` | append_version |
 | `runs/{run}/run.json` + blobs | `v1/execution` (imports Runner output) | write_once |
 | `runs/{run}/feedback.jsonl` | `v1/execution` | append_jsonl |
@@ -199,7 +200,7 @@ Any edit creates an unapproved version, so the gate locks again. Open Clarificat
 - **Prevents:** generated code reaching host files or the shell; one job overwriting another's files; mismatched ids and result formats.
 - **Rule:**
   - **Image:** `FROM mcr.microsoft.com/playwright/python:v1.65.2-noble`, then `pip install playwright==1.65.2 pytest-playwright==0.10.0`. The image tag always equals the pinned version.
-  - **API:** `POST /inspect`, `/reinspect`, `/run_tests`, `/close`, plus `GET /events` (SSE). It runs on the internal compose network only.
+  - **API:** `POST /inspect`, `/reinspect`, `/verify_locators`, `/run_tests`, `/close`, plus `GET /events` (SSE). It runs on the internal compose network only.
   - **Queue:** **one job at a time**, FIFO, with per-job and per-test timeouts from config.
   - **Hardening:** non-root user, `cap_drop: [ALL]`, `no-new-privileges`, read-only root filesystem with tmpfs, `pids_limit`, `mem_limit`, `shm_size: 1gb`, `init: true`, and no `docker.sock`.
   - **Exchange volume:**
@@ -230,7 +231,7 @@ Any edit creates an unapproved version, so the gate locks again. Open Clarificat
 
 | Concern | Convention |
 | --- | --- |
-| IDs | The backend allocates prefixed ULIDs: `ses_`, `ins_`, `tp_`, `tc_`, `code_`, `run_`, `rep_`, `call_`, `resp_`, `clr_`. Findings use `f_001` within an Inspection. A version is an integer `n` ≥ 1, assigned by `store`. |
+| IDs | The backend allocates prefixed ULIDs: `ses_`, `ins_`, `tp_`, `tc_`, `code_`, `run_`, `rep_`, `call_`, `resp_`, `clr_`, `vfy_`. Findings use `f_001` within an Inspection. A version is an integer `n` ≥ 1, assigned by `store`. |
 | Timestamps | ISO-8601 UTC with `Z`. Durations are integer `_ms`. |
 | JSON keys | `snake_case` in files and API. TypeScript uses the generated types as they are. |
 | Names | Python modules in `snake_case`, React components in `PascalCase.tsx`. One feature name is reused across the `v1/` folder, the `/api/v1/<feature>` prefix and the `frontend/src/features/` folder. |
@@ -332,6 +333,7 @@ data/
   inspections/{ins}/screenshot.png, crops/
   artifacts/test_plan/{tp}/v{n}.json
   artifacts/test_code/{code}/v{n}.json
+  artifacts/test_code/{code}/validation.jsonl   # static (6.3) / live (6.4) validation records
   artifacts/repair/{rep}/v{n}.json
   runs/{run}/run.json, feedback.jsonl, screenshots/, trace.zip
   usage/model_calls.jsonl

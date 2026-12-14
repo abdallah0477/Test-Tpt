@@ -4,6 +4,8 @@ HTTP (base URL = config runner.url):
     health()                           GET  /health      -> bool
     inspect(session_id, job_id, url)   POST /inspect     -> JobAccepted
     reinspect(session_id, job_id, url) POST /reinspect   -> JobAccepted
+    verify_locators(session_id, job_id, url, locators)
+                                       POST /verify_locators -> JobAccepted
     close(session_id)                  POST /close
     stream_events(job_id)              GET  /events?job_id=  -> async iterator of contracts SseEvent
 
@@ -12,7 +14,8 @@ gates.approved_origins(session) as the allow-list (AD-15).
 
 Exchange volume (config runner.exchange_dir), written by the Runner:
     out/{job_id}/result.json, screenshot.png, crops/{finding_id}.png, DONE (last)
-Read with result_ready(), read_result(), read_blob(); remove with cleanup().
+A locator check (vfy_) writes only result.json and DONE.
+Read with result_ready(), read_result() / read_check_result(), read_blob(); remove with cleanup().
 """
 
 import logging
@@ -21,7 +24,17 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
-from contracts import InspectionResult, InspectRequest, JobAccepted, SseEvent, is_id, parse_event
+from contracts import (
+    InspectionResult,
+    InspectRequest,
+    JobAccepted,
+    LocatorCheckResult,
+    LocatorToCheck,
+    SseEvent,
+    VerifyLocatorsRequest,
+    is_id,
+    parse_event,
+)
 from pydantic import ValidationError
 
 from app.utils import gates
@@ -84,6 +97,10 @@ async def _load(path: str, session_id: str, job_id: str, url: str) -> JobAccepte
         load_timeout_ms=get_config().inspection.load_timeout_ms,
     )
     response = await _post(path, request.model_dump(mode="json"))
+    return _accepted(path, response)
+
+
+def _accepted(path: str, response: httpx.Response) -> JobAccepted:
     try:
         return JobAccepted.model_validate(response.json())
     except (ValueError, ValidationError) as exc:
@@ -97,6 +114,21 @@ async def inspect(session_id: str, job_id: str, url: str) -> JobAccepted:
 async def reinspect(session_id: str, job_id: str, url: str) -> JobAccepted:
     """Re-inspect in the Session's long-lived inspection context (manual login, AD-20)."""
     return await _load("/reinspect", session_id, job_id, url)
+
+
+async def verify_locators(session_id: str, job_id: str, url: str, locators: list[LocatorToCheck]) -> JobAccepted:
+    """Count each locator on the live page, in the Session's inspection context (Story 6.4)."""
+    gates.require("runner.load_url", session_id, url)
+    request = VerifyLocatorsRequest(
+        job_id=job_id,
+        session_id=session_id,
+        url=url,
+        allowed_origins=gates.approved_origins(session_id),
+        locators=locators,
+        load_timeout_ms=get_config().inspection.load_timeout_ms,
+    )
+    response = await _post("/verify_locators", request.model_dump(mode="json"))
+    return _accepted("/verify_locators", response)
 
 
 async def close(session_id: str) -> None:
@@ -139,7 +171,7 @@ def _parse(raw: str) -> SseEvent | None:
 
 
 def _job_dir(job_id: str) -> Path:
-    if not (is_id(job_id, "ins") or is_id(job_id, "run")):
+    if not (is_id(job_id, "ins") or is_id(job_id, "run") or is_id(job_id, "vfy")):
         raise ValueError(f"not a job id: {job_id!r}")
     return get_config().runner.exchange_dir / "out" / job_id
 
@@ -159,6 +191,11 @@ def finished_jobs() -> list[str]:
 def read_result(job_id: str) -> InspectionResult:
     """Parse out/{job_id}/result.json. Raises ValueError/ValidationError/OSError if it's missing or invalid."""
     return InspectionResult.model_validate_json((_job_dir(job_id) / RESULT_FILE).read_bytes())
+
+
+def read_check_result(job_id: str) -> LocatorCheckResult:
+    """result.json of a locator check; raises like read_result()."""
+    return LocatorCheckResult.model_validate_json((_job_dir(job_id) / RESULT_FILE).read_bytes())
 
 
 def read_blob(job_id: str, relative: str) -> bytes | None:

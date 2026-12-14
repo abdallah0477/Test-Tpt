@@ -19,6 +19,7 @@ from contracts import (
     JobQueuedEvent,
     LocatorCandidate,
     ModelCallRecord,
+    PlanClarificationTurn,
     Scope,
     ScopeFilters,
     Session,
@@ -134,6 +135,28 @@ def test_session_roundtrip():
     )
     roundtrip(session)
     assert session.current_goal == "test invalid email"
+
+
+def test_plan_clarification_turn_reason_defaults_and_roundtrips():
+    old = {
+        "clr_id": "clr_x",
+        "tc_id": "tc_1",
+        "path": "expected[0]",
+        "question": "Which?",
+        "asked_at": "2026-11-20T10:00:00Z",
+    }
+    assert PlanClarificationTurn.model_validate(old).reason == "assumption"  # stored before Story 6.2
+    turn = PlanClarificationTurn(
+        clr_id=new_id("clr"),
+        tc_id="tc_2",
+        path="expected[1]",
+        reason="not_renderable",
+        question="What text?",
+        asked_at=T0,
+    )
+    assert roundtrip(turn)["reason"] == "not_renderable"
+    with pytest.raises(ValidationError):
+        PlanClarificationTurn(clr_id="clr_x", tc_id="tc_1", path="expected[0]", reason="other", question="?")
 
 
 def test_session_filters_typed_with_defaults():
@@ -299,3 +322,149 @@ def test_locator_identity_ignores_arg_order():
     a = locator("role", {"role": "button", "name": "Go"})
     b = locator("role", {"name": "Go", "role": "button"}, rank=3, match_count=2, reliability="Low")
     assert a.identity() == b.identity()
+
+
+def test_test_code_content_roundtrip_and_rules():
+    from contracts import CodeCase, CodeCheck, CodeStep, Member, PageObject, TestCodeContent
+
+    ref = FindingRef(inspection_id="ins_x", finding_id="f_001")
+    member = Member(name="password_input", finding=ref, strategy="label", args={"text": "Password"})
+    case = CodeCase(
+        tc_id="tc_1",
+        test_name="test_tc_1_login",
+        title="Login",
+        notes=["The user exists"],
+        preconditions=[CodeCheck(member="password_input", check="visible", description="password")],
+        steps=[
+            CodeStep(action="goto", value="http://x/login"),
+            CodeStep(action="fill", member="password_input", value="pw"),
+        ],
+        expected=[CodeCheck(check="url_contains", value="/home")],
+    )
+    content = TestCodeContent(
+        tp_id="tp_x",
+        plan_version=2,
+        inspection_id="ins_x",
+        page_objects=[PageObject(class_name="LoginPage", module="login_page", url="http://x/login", members=[member])],
+        cases=[case],
+    )
+    roundtrip(content)
+    assert TestCodeContent.model_validate_json(content.model_dump_json()) == content
+
+    with pytest.raises(ValidationError):  # unknown member
+        TestCodeContent.model_validate(
+            {
+                **content.model_dump(mode="json"),
+                "cases": [{**case.model_dump(mode="json"), "steps": [{"action": "click", "member": "nope"}]}],
+            }
+        )
+    with pytest.raises(ValidationError):  # duplicate member names
+        PageObject(class_name="LoginPage", module="login_page", url="u", members=[member, member])
+    with pytest.raises(ValidationError):  # bad locator args
+        Member(name="x", finding=ref, strategy="role", args={"text": "x"})
+    with pytest.raises(ValidationError):  # unsafe identifier
+        Member(name="import os", finding=ref, strategy="label", args={"text": "x"})
+    with pytest.raises(ValidationError):  # goto has no member
+        CodeStep(action="goto", member="password_input", value="u")
+    with pytest.raises(ValidationError):  # untargeted enabled
+        CodeCheck(check="enabled")
+
+
+def test_validation_record_roundtrip_and_passed_rule():
+    from contracts import ValidationProblem, ValidationRecord
+
+    problem = ValidationProblem(
+        file="pages/login_page.py", line=3, rule="locator", message="not unique", member="email_input"
+    )
+    record = ValidationRecord(
+        code_id="code_x", version=1, content_sha256="a" * 64, kind="static", passed=False, problems=[problem]
+    )
+    data = roundtrip(record)
+    assert data["kind"] == "static" and data["checked_at"].endswith("Z")
+    assert data["problems"][0] == {
+        "file": "pages/login_page.py",
+        "line": 3,
+        "rule": "locator",
+        "message": "not unique",
+        "member": "email_input",
+    }
+    assert ValidationProblem(rule="ruff_unavailable", message="no ruff").file is None
+    roundtrip(ValidationRecord(code_id="code_x", version=1, content_sha256="a" * 64, kind="static", passed=True))
+    with pytest.raises(ValidationError):  # passed with problems
+        ValidationRecord(code_id="c", version=1, content_sha256="a", kind="static", passed=True, problems=[problem])
+    with pytest.raises(ValidationError):  # failed without problems
+        ValidationRecord(code_id="c", version=1, content_sha256="a", kind="static", passed=False)
+    with pytest.raises(ValidationError):  # unknown kind
+        ValidationRecord(code_id="c", version=1, content_sha256="a", kind="other", passed=True)
+
+
+def test_live_validation_record_roundtrip_and_old_lines_load():
+    from contracts import MemberCount, ValidationRecord
+
+    live = ValidationRecord(
+        code_id="code_x",
+        version=1,
+        content_sha256="a" * 64,
+        kind="live",
+        passed=True,
+        counts=[MemberCount(member="email_input", match_count=1)],
+        final_url="http://a.test/login",
+        browser_ms=12,
+    )
+    assert roundtrip(live)["counts"] == [{"member": "email_input", "match_count": 1}]
+    old = {
+        "code_id": "code_x",
+        "version": 1,
+        "content_sha256": "a" * 64,
+        "kind": "static",
+        "passed": True,
+        "problems": [],
+        "checked_at": "2026-12-01T10:00:00Z",
+    }
+    record = ValidationRecord.model_validate(old)
+    assert record.counts is None and record.final_url is None and record.browser_ms is None
+
+
+def test_locator_check_shapes_roundtrip():
+    from contracts import LocatorCheckResult, LocatorToCheck, MemberCount, VerifyLocatorsRequest, is_id, new_id
+
+    job_id = new_id("vfy")
+    assert is_id(job_id, "vfy")
+    roundtrip(
+        VerifyLocatorsRequest(
+            job_id=job_id,
+            session_id="ses_x",
+            url="http://a.test/",
+            allowed_origins=["http://a.test"],
+            locators=[LocatorToCheck(member="ok_button", strategy="role", args={"role": "button", "exact": True})],
+        )
+    )
+    roundtrip(
+        LocatorCheckResult(
+            job_id=job_id,
+            session_id="ses_x",
+            final_url="http://a.test/",
+            counts=[MemberCount(member="ok_button", match_count=2)],
+            browser_ms=5,
+            status="ok",
+        )
+    )
+    with pytest.raises(ValidationError):
+        LocatorCheckResult(job_id=job_id, session_id="s", browser_ms=0, status="passed")
+
+
+def test_member_swapped_is_omitted_from_json_when_false():
+    from contracts import Member
+
+    stored = {
+        "name": "password_input",
+        "finding": {"inspection_id": "ins_x", "finding_id": "f_001"},
+        "strategy": "label",
+        "args": {"text": "Password"},
+    }
+    member = Member.model_validate(stored)  # the 6.1 shape
+    assert member.swapped is False
+    assert member.model_dump(mode="json") == stored
+    swapped = Member.model_validate({**stored, "swapped": True})
+    assert swapped.model_dump(mode="json") == {**stored, "swapped": True}
+    assert Member.model_validate_json(swapped.model_dump_json()) == swapped

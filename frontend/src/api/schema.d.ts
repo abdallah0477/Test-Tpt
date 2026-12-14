@@ -625,7 +625,8 @@ export interface paths {
         put?: never;
         /**
          * Clarify
-         * @description Ask a grounded question about the next open (unskipped) assumption of this plan.
+         * @description Ask about the next open (unskipped) assumption of this plan; when none is left, about the
+         *     next unskipped check code can't turn into code (Story 6.2: code-built question, no model call).
          */
         post: operations["clarify_api_v1_test_design_plans__tp_id__clarify_post"];
         delete?: never;
@@ -724,6 +725,174 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/codegen/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Code
+         * @description The plan's code artifact at its latest version: a list of 0 or 1.
+         */
+        get: operations["list_code_api_v1_codegen_code_get"];
+        put?: never;
+        /**
+         * Generate Code
+         * @description Generate code from a G1-approved plan version. Refusals (403/404/409/422) store nothing.
+         */
+        post: operations["generate_code_api_v1_codegen_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/codegen/code/{code_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Code
+         * @description The latest version of a code artifact, or `?version=n`, with its rendered files.
+         */
+        get: operations["get_code_api_v1_codegen_code__code_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/codegen/code/{code_id}/members/{member}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Swap Locator
+         * @description A new version in which one member uses another observed locator; cases are untouched (AD-17).
+         *
+         *     The new version is neither validated nor approved. The locator already in use is a no-op
+         *     (200, `changed: false`, nothing written).
+         */
+        put: operations["swap_locator_api_v1_codegen_code__code_id__members__member__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/codegen/code/{code_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Code
+         * @description Record a G2 Approval for the exact version the tester reviewed.
+         *
+         *     Refused (409) unless `version` is the latest, `content_sha256` is its stored hash, and the
+         *     latest static and latest live records of that version both passed for that hash.
+         *     Re-approving is allowed.
+         */
+        post: operations["approve_code_api_v1_codegen_code__code_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/codegen/code/{code_id}/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate Code
+         * @description Re-run static validation of one stored version; appends and returns a new record.
+         */
+        post: operations["validate_code_api_v1_codegen_code__code_id__validate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/codegen/code/{code_id}/validation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Validation
+         * @description The latest static and live records of `?version=n` (default: the latest version), or null.
+         */
+        get: operations["get_validation_api_v1_codegen_code__code_id__validation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/codegen/code/{code_id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Code
+         * @description Check one stored version's locators on the live page; the outcome is a `live` validation record.
+         */
+        post: operations["verify_code_api_v1_codegen_code__code_id__verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/codegen/events/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Verify Events */
+        get: operations["verify_events_api_v1_codegen_events__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -750,6 +919,16 @@ export interface components {
              * Format: date-time
              */
             approved_at?: string;
+        };
+        /**
+         * ApproveCodeRequest
+         * @description Body of POST /code/{code_id}/approve: the exact version the tester reviewed (G2).
+         */
+        ApproveCodeRequest: {
+            /** Version */
+            version: number;
+            /** Content Sha256 */
+            content_sha256: string;
         };
         /**
          * ApprovePlanRequest
@@ -887,6 +1066,96 @@ export interface components {
         ClarifyResponseRequest: {
             /** Response Id */
             response_id: string;
+        };
+        /**
+         * CodeCase
+         * @description One approved test case as code. Free-text preconditions are kept as `notes`.
+         */
+        CodeCase: {
+            /** Tc Id */
+            tc_id: string;
+            /** Test Name */
+            test_name: string;
+            /** Title */
+            title: string;
+            /**
+             * Purpose
+             * @default
+             */
+            purpose: string;
+            /**
+             * Notes
+             * @description Free-text preconditions (not automated)
+             */
+            notes?: string[];
+            /** Preconditions */
+            preconditions?: components["schemas"]["CodeCheck"][];
+            /** Steps */
+            steps: components["schemas"]["CodeStep"][];
+            /** Expected */
+            expected: components["schemas"]["CodeCheck"][];
+        };
+        /**
+         * CodeCheck
+         * @description One approved check (an expected result, or a precondition that has a check).
+         */
+        CodeCheck: {
+            /** Member */
+            member?: string | null;
+            /** Description */
+            description?: string | null;
+            check: components["schemas"]["CheckKind"];
+            /** Attribute */
+            attribute?: string | null;
+            /** Value */
+            value?: string | null;
+        };
+        /** CodeFile */
+        CodeFile: {
+            /**
+             * Path
+             * @description Relative path in the job root, e.g. pages/login_page.py
+             */
+            path: string;
+            /** Text */
+            text: string;
+        };
+        /**
+         * CodeStep
+         * @description One approved step; `member` names a PageObject member (None only for goto).
+         */
+        CodeStep: {
+            action: components["schemas"]["StepAction"];
+            /** Member */
+            member?: string | null;
+            /** Value */
+            value?: string | null;
+        };
+        /**
+         * CodeValidation
+         * @description GET /code/{code_id}/validation: the latest record of each kind for one version.
+         */
+        CodeValidation: {
+            /** Version */
+            version: number;
+            /** @description Latest static record, or null if none */
+            static?: components["schemas"]["ValidationRecord"] | null;
+            /** @description Latest live record, or null if none */
+            live?: components["schemas"]["ValidationRecord"] | null;
+        };
+        /** CodeWarning */
+        CodeWarning: {
+            /**
+             * Code
+             * @description e.g. no_unique_locator
+             */
+            code: string;
+            /** Member */
+            member: string;
+            /** Finding Id */
+            finding_id: string;
+            /** Message */
+            message: string;
         };
         /** ConfidenceReport */
         ConfidenceReport: {
@@ -1143,6 +1412,16 @@ export interface components {
          * @enum {string}
          */
         Gate: "G0" | "G1" | "G2" | "G3" | "G4" | "G5";
+        /**
+         * GenerateCodeRequest
+         * @description Body of POST /code: the G1-approved plan version to generate code from.
+         */
+        GenerateCodeRequest: {
+            /** Tp Id */
+            tp_id: string;
+            /** Version */
+            version: number;
+        };
         /** GoalEntry */
         GoalEntry: {
             /** Text */
@@ -1400,6 +1679,36 @@ export interface components {
          */
         LocatorStrategy: "role" | "label" | "test_id" | "css" | "text";
         /**
+         * Member
+         * @description A page-object member: the locator identity (strategy, args) and the Finding it locates.
+         */
+        Member: {
+            /** Name */
+            name: string;
+            finding: components["schemas"]["FindingRef"];
+            strategy: components["schemas"]["LocatorStrategy"];
+            /** Args */
+            args: {
+                [key: string]: string | boolean;
+            };
+            /**
+             * Swapped
+             * @description The tester chose this locator (Story 6.5); regeneration keeps it
+             * @default false
+             */
+            swapped: boolean;
+        };
+        /**
+         * MemberCount
+         * @description How many elements one member's locator matched on the live page.
+         */
+        MemberCount: {
+            /** Member */
+            member: string;
+            /** Match Count */
+            match_count: number;
+        };
+        /**
          * ModelCallRecord
          * @description One line of usage/model_calls.jsonl per attempt (AD-9).
          */
@@ -1494,12 +1803,28 @@ export interface components {
             /** Origin */
             origin: string;
         };
+        /** PageObject */
+        PageObject: {
+            /** Class Name */
+            class_name: string;
+            /** Module */
+            module: string;
+            /** Url */
+            url: string;
+            /** Members */
+            members?: components["schemas"]["Member"][];
+        };
         /**
          * PlanClarificationTurn
          * @description One turn of a test plan's clarification flow (Story 5.3), stored in
          *     artifacts/test_plan/{tp_id}/clarification.json. Keyed by {tc_id, path} (the same addressing
          *     5.2's edit problems use, e.g. "preconditions[0]", "expected[2]"), not by plan version, so a
          *     turn survives later unrelated edits.
+         *
+         *     `reason` says why the item was asked about: `assumption` (5.3, a model-phrased question about
+         *     an unconfirmed item; the answer rewords `description`) or `not_renderable` (6.2, a code-built
+         *     question about an untargeted visible/hidden check with no text; the answer becomes `value`).
+         *     Turns stored before 6.2 have no `reason` and load as `assumption`.
          */
         PlanClarificationTurn: {
             /** Clr Id */
@@ -1508,6 +1833,12 @@ export interface components {
             tc_id: string;
             /** Path */
             path: string;
+            /**
+             * Reason
+             * @default assumption
+             * @enum {string}
+             */
+            reason: "assumption" | "not_renderable";
             target?: components["schemas"]["FindingRef"] | null;
             /** Question */
             question: string;
@@ -1810,6 +2141,17 @@ export interface components {
             finding_ref?: components["schemas"]["FindingRef"] | null;
         };
         /**
+         * SwapLocatorRequest
+         * @description Body of PUT /code/{code_id}/members/{member}: a stored candidate of that member's Finding.
+         */
+        SwapLocatorRequest: {
+            strategy: components["schemas"]["LocatorStrategy"];
+            /** Args */
+            args: {
+                [key: string]: string | boolean;
+            };
+        };
+        /**
          * TestCase
          * @description One test case. No status field: review is editing + G1, and run results live in runs/ (Epic 7).
          */
@@ -1832,6 +2174,75 @@ export interface components {
             steps: components["schemas"]["TestStep"][];
             /** Expected */
             expected: components["schemas"]["ExpectedResult"][];
+        };
+        /**
+         * TestCodeContent
+         * @description `content` of a test_code version (AD-12). One PageObject per Inspection; a plan has one Inspection.
+         */
+        TestCodeContent: {
+            /** Tp Id */
+            tp_id: string;
+            /** Plan Version */
+            plan_version: number;
+            /** Inspection Id */
+            inspection_id: string;
+            /** Page Objects */
+            page_objects: components["schemas"]["PageObject"][];
+            /** Cases */
+            cases: components["schemas"]["CodeCase"][];
+        };
+        /**
+         * TestCodeVersion
+         * @description One stored version of a test_code artifact, with its rendered files and recomputed warnings.
+         */
+        TestCodeVersion: {
+            /** Code Id */
+            code_id: string;
+            /** Version */
+            version: number;
+            /**
+             * Versions
+             * @description Every stored version number of this code artifact, oldest first
+             */
+            versions: number[];
+            /** Session Id */
+            session_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Derived From */
+            derived_from: components["schemas"]["VersionRef"][];
+            /** Restored From */
+            restored_from?: number | null;
+            /** Content Sha256 */
+            content_sha256: string;
+            content: components["schemas"]["TestCodeContent"];
+            /**
+             * Files
+             * @description Rendered from content; never the source of truth
+             */
+            files: components["schemas"]["CodeFile"][];
+            /**
+             * Warnings
+             * @description Recomputed on every read, not stored
+             */
+            warnings?: components["schemas"]["CodeWarning"][];
+            /**
+             * Changed
+             * @description POST/PUT: false when the content equals the latest version (nothing written). GET: false
+             * @default false
+             */
+            changed: boolean;
+            /**
+             * Approved
+             * @description A G2 approval exists for exactly this version and hash
+             * @default false
+             */
+            approved: boolean;
         };
         /**
          * TestPlanContent
@@ -1875,6 +2286,16 @@ export interface components {
             /** Content Sha256 */
             content_sha256: string;
             content: components["schemas"]["TestPlanContent"];
+            /**
+             * Approved
+             * @description A G1 approval exists for exactly this version and hash
+             */
+            approved: boolean;
+            /**
+             * Unrenderable
+             * @description Checks to clarify before code can be generated
+             */
+            unrenderable: components["schemas"]["UnrenderableCheck"][];
             /**
              * Changed
              * @description False when the edit matched vN byte-for-byte: vN is returned, nothing written
@@ -1935,6 +2356,16 @@ export interface components {
             /** Content Sha256 */
             content_sha256: string;
             content: components["schemas"]["TestPlanContent"];
+            /**
+             * Approved
+             * @description A G1 approval exists for exactly this version and hash
+             */
+            approved: boolean;
+            /**
+             * Unrenderable
+             * @description Checks to clarify before code can be generated
+             */
+            unrenderable: components["schemas"]["UnrenderableCheck"][];
         };
         /**
          * TestStep
@@ -1948,6 +2379,27 @@ export interface components {
              * @description Text to fill, option to select, key to press, or URL
              */
             value?: string | null;
+        };
+        /**
+         * UnrenderableCheck
+         * @description A check code can't turn into code without more detail (code_render.unrenderable).
+         */
+        UnrenderableCheck: {
+            /** Tc Id */
+            tc_id: string;
+            /**
+             * Path
+             * @description e.g. "expected[0]"
+             */
+            path: string;
+        };
+        /**
+         * ValidateCodeRequest
+         * @description Body of POST /code/{code_id}/validate: the stored version to validate again.
+         */
+        ValidateCodeRequest: {
+            /** Version */
+            version: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -1967,6 +2419,82 @@ export interface components {
          * @enum {string}
          */
         ValidationOutcome: "passed" | "failed_retried" | "blocked";
+        /**
+         * ValidationProblem
+         * @description One finding of a code validation: where it is, which rule, and (for locators) which member.
+         */
+        ValidationProblem: {
+            /**
+             * File
+             * @description Rendered file path, e.g. pages/login_page.py
+             */
+            file?: string | null;
+            /** Line */
+            line?: number | null;
+            /**
+             * Rule
+             * @description static: syntax | allowlist | locator | ruff_unavailable | a ruff code, e.g. F401; live: locator_live | unreachable | timeout | runner_error | gate
+             */
+            rule: string;
+            /** Message */
+            message: string;
+            /** Member */
+            member?: string | null;
+        };
+        /**
+         * ValidationRecord
+         * @description One line of artifacts/test_code/{code}/validation.jsonl, appended by v1/codegen (Stories 6.3, 6.4).
+         *
+         *     `passed` is true only with zero problems. `counts`, `final_url` and `browser_ms` belong to
+         *     `live` records; they are null on `static` ones.
+         */
+        ValidationRecord: {
+            /** Code Id */
+            code_id: string;
+            /** Version */
+            version: number;
+            /** Content Sha256 */
+            content_sha256: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "static" | "live";
+            /** Passed */
+            passed: boolean;
+            /** Problems */
+            problems?: components["schemas"]["ValidationProblem"][];
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at?: string;
+            /** Counts */
+            counts?: components["schemas"]["MemberCount"][] | null;
+            /** Final Url */
+            final_url?: string | null;
+            /**
+             * Browser Ms
+             * @description Runner browser time; never model time
+             */
+            browser_ms?: number | null;
+        };
+        /**
+         * VerifyCodeRequest
+         * @description Body of POST /code/{code_id}/verify: the stored version to check on the live page.
+         */
+        VerifyCodeRequest: {
+            /** Version */
+            version: number;
+        };
+        /** VerifyJob */
+        VerifyJob: {
+            /**
+             * Job Id
+             * @description Follow it on GET /api/v1/codegen/events/{job_id}
+             */
+            job_id: string;
+        };
         /** VersionRef */
         VersionRef: {
             /** Kind */
@@ -3279,6 +3807,311 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_code_api_v1_codegen_code_get: {
+        parameters: {
+            query: {
+                tp_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCodeVersion"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_code_api_v1_codegen_code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCodeVersion"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_code_api_v1_codegen_code__code_id__get: {
+        parameters: {
+            query?: {
+                version?: number | null;
+            };
+            header?: never;
+            path: {
+                code_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCodeVersion"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    swap_locator_api_v1_codegen_code__code_id__members__member__put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
+            path: {
+                code_id: string;
+                member: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwapLocatorRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCodeVersion"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_code_api_v1_codegen_code__code_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    validate_code_api_v1_codegen_code__code_id__validate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_validation_api_v1_codegen_code__code_id__validation_get: {
+        parameters: {
+            query?: {
+                version?: number | null;
+            };
+            header?: never;
+            path: {
+                code_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeValidation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_code_api_v1_codegen_code__code_id__verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_events_api_v1_codegen_events__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSE stream of contracts SseEvent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobQueuedEvent"] | components["schemas"]["JobProgressEvent"] | components["schemas"]["JobDoneEvent"] | components["schemas"]["JobFailedEvent"];
+                    "text/event-stream": unknown;
                 };
             };
             /** @description Validation Error */

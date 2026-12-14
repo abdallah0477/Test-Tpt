@@ -13,7 +13,7 @@ const FRIENDLY: Record<string, string> = {
   model_unavailable: 'The local model is not reachable. Check that Ollama is running, then try again.',
   model_error: 'The model returned an error. Try again.',
   no_valid_cases: 'No test case passed validation. Try again.',
-  no_open_assumptions: 'There are no open assumptions left to clarify.',
+  no_open_assumptions: 'There is nothing left to clarify.',
   no_question: 'No clarification question passed validation. Try again.',
 }
 

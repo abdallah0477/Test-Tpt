@@ -78,6 +78,8 @@ function versionEnvelope(version: number, versions: number[], content: TestPlanC
     restored_from: null,
     content_sha256: `hash_v${version}`,
     content,
+    approved: false,
+    unrenderable: [],
   }
 }
 
@@ -88,6 +90,7 @@ interface Backend {
   turns: { clr_id: string; tc_id: string; path: string; target: unknown; question: string; answer: string | null; skipped: boolean }[]
   approved: { version: number; content_sha256: string; approved_at: string } | null
   nextConflict: boolean
+  nextInvalid: boolean
 }
 
 function makeBackend(): Backend {
@@ -98,6 +101,7 @@ function makeBackend(): Backend {
     turns: [],
     approved: null,
     nextConflict: false,
+    nextInvalid: false,
   }
 }
 
@@ -132,13 +136,36 @@ function fetchMock(input: string, init?: RequestInit) {
     const version = params.get('version') ? Number(params.get('version')) : backend.latest
     const env = backend.versions.get(version)
     if (!env) return Promise.resolve(json(404, { error: { code: 'version_not_found', message: 'no such version', details: null } }))
-    return Promise.resolve(json(200, { ...env, versions: [...backend.versions.keys()].sort((a, b) => a - b) }))
+    return Promise.resolve(
+      json(200, {
+        ...env,
+        versions: [...backend.versions.keys()].sort((a, b) => a - b),
+        approved: backend.approved?.version === version,
+      }),
+    )
   }
   if (method === 'PUT' && path === '/api/v1/test_design/plans/tp_1') {
     if (backend.nextConflict) {
       backend.nextConflict = false
       return Promise.resolve(
         json(409, { error: { code: 'version_conflict', message: 'stale version', details: { latest_version: backend.latest } } }),
+      )
+    }
+    if (backend.nextInvalid) {
+      backend.nextInvalid = false
+      return Promise.resolve(
+        json(422, {
+          error: {
+            code: 'invalid_plan',
+            message: 'the edited plan is invalid',
+            details: {
+              problems: [
+                { tc_id: 'tc_1', path: 'preconditions[0]', message: "text_contains can't read a field's value" },
+                { tc_id: 'tc_1', path: 'preconditions[0]', message: 'precondition checks the value steps[0] enters' },
+              ],
+            },
+          },
+        }),
       )
     }
     const expected = Number((headers['If-Match'] ?? '').replace(/"/g, ''))
@@ -206,6 +233,7 @@ function fetchMock(input: string, init?: RequestInit) {
       }),
     )
   }
+  if (method === 'GET' && path === '/api/v1/codegen/code') return Promise.resolve(json(200, []))
   return Promise.resolve(json(404, { error: { code: 'not_found', message: `${method} ${path}`, details: null } }))
 }
 
@@ -337,5 +365,65 @@ describe('TestPlanPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(screen.getByText(/updated elsewhere/)).toBeTruthy())
+  })
+
+  it('Story 5.6: each check is shown in plain words on the card and under the open question', async () => {
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Generate test plan' }))
+    await finishJob('resp_gen1', { result_kind: 'test_plan', result_id: 'tp_1', result_version: 1, response_id: 'resp_gen1' })
+    await waitFor(() => expect(screen.getByText(/Check: Email has the value “”/)).toBeTruthy())
+    expect(screen.getByText(/Check: Email has the value “tester@example.com”/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clarify next assumption' }))
+    await finishJob('resp_clr1', { result_kind: 'clarification', result_id: 'resp_clr1', response_id: 'resp_clr1' })
+    await waitFor(() => expect(screen.getByLabelText('Your answer')).toBeTruthy())
+    expect(screen.getByText('Check that will run: Email has the value “tester@example.com”')).toBeTruthy()
+  })
+
+  it('Story 5.6: changing a check kind unticks "Tester confirmed" and the PUT carries the new check', async () => {
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Generate test plan' }))
+    await finishJob('resp_gen1', { result_kind: 'test_plan', result_id: 'tp_1', result_version: 1, response_id: 'resp_gen1' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const confirm = () => screen.getAllByLabelText('Tester confirmed')[0] as HTMLInputElement
+    fireEvent.click(confirm())
+    expect(confirm().checked).toBe(true)
+    expect(screen.getByLabelText('Value of precondition 1 of case 1')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Check kind of precondition 1 of case 1'), { target: { value: 'visible' } })
+    expect(confirm().checked).toBe(false)
+    expect(screen.queryByLabelText('Value of precondition 1 of case 1')).toBeNull()
+    expect(screen.getByText(/Check: Email is visible/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(backend.latest).toBe(2))
+    const put = backend.calls.find((c) => c.method === 'PUT')!
+    const pre = (put.body as { cases: { preconditions: Record<string, unknown>[] }[] }).cases[0].preconditions[0]
+    expect(pre).toMatchObject({
+      check: 'visible',
+      value: null,
+      attribute: null,
+      basis: 'assumption',
+      target: { inspection_id: 'ins_1', finding_id: 'f_001' },
+    })
+  })
+
+  it('Story 5.6: a 422 invalid_plan shows each problem line', async () => {
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Generate test plan' }))
+    await finishJob('resp_gen1', { result_kind: 'test_plan', result_id: 'tp_1', result_version: 1, response_id: 'resp_gen1' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy())
+
+    backend.nextInvalid = true
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/invalid_plan/))
+    const alert = screen.getByRole('alert').textContent ?? ''
+    expect(alert).toContain("tc_1 preconditions[0]: text_contains can't read a field's value")
+    expect(alert).toContain('tc_1 preconditions[0]: precondition checks the value steps[0] enters')
+    expect(backend.latest).toBe(1)
   })
 })

@@ -18,15 +18,19 @@ from contracts import (
     TestCase,
     TestPlanContent,
     TestStep,
+    VersionRef,
+    new_id,
     parse_event,
 )
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.main import app
-from app.utils import gates, model_client, store
+from app.utils import agent_loop, context, gates, model_client, store
+from app.utils.code_render import unrenderable
 from app.v1.test_design import plan
 from app.v1.test_design.schemas import DraftCheck, DraftPrecondition
+from tests.codegen_samples import codegen_inspection, full_plan
 from tests.samples import sample_inspection
 from tests.test_assistant import INS, FakeModel, Ses, ref
 
@@ -833,3 +837,339 @@ def test_gate_passes_after_approval_but_not_for_a_later_edited_version(client, f
     edit(client, tp_id, [edit_case(tc_id="tc_1", title="edited again")], if_match=str(stored["version"]))
     with pytest.raises(gates.GateError):
         gates.require("codegen.generate", stored["session_id"], tp_id, stored["version"] + 1)
+
+
+# ---------------------------------------------------------------- contradictory checks (Story 5.6)
+#
+# The real-plan shape: a precondition on the username field checks the value a later step fills in.
+# Rule A: text_contains on an input/textarea/select. Rule B: a precondition reads the value a
+# fill/select step of the same case enters into the same Finding.
+
+FILLS_EMAIL = [{"action": "fill", "finding_id": "f_003", "value": "user"}, {"action": "click", "finding_id": "f_001"}]
+
+
+def test_rule_a_text_contains_on_a_field():
+    findings = {f.finding_id: f for f in sample_inspection(INS, "ses_x").findings}
+    assert "use value_equals or visible" in plan.check_problem(CheckKind.text_contains, findings["f_003"])
+    assert plan.check_problem(CheckKind.text_contains, findings["f_002"]) is None  # a button keeps text_contains
+    editable = findings["f_002"].model_copy(update={"tag": "div", "attributes": {"contenteditable": "true"}})
+    assert plan.check_problem(CheckKind.text_contains, editable) is None
+    textarea = findings["f_003"].model_copy(update={"tag": "textarea"})
+    select = findings["f_003"].model_copy(update={"tag": "select"})
+    assert plan.check_problem(CheckKind.text_contains, textarea) and plan.check_problem(CheckKind.text_contains, select)
+
+
+@pytest.mark.parametrize(
+    ("check", "attribute", "value", "finding_id", "problem"),
+    [
+        (CheckKind.value_equals, None, "user", "f_003", True),
+        (CheckKind.text_contains, None, "user", "f_003", True),
+        (CheckKind.attribute_equals, "value", "user", "f_003", True),
+        (CheckKind.attribute_equals, "placeholder", "user", "f_003", False),
+        (CheckKind.value_equals, None, "", "f_003", False),  # empty before it is filled: fine
+        (CheckKind.value_equals, None, "other", "f_003", False),  # a different value
+        (CheckKind.value_equals, None, "user", "f_001", False),  # a different Finding
+        (CheckKind.visible, None, None, "f_003", False),
+    ],
+)
+def test_rule_b_precondition_reads_the_filled_value(check, attribute, value, finding_id, problem):
+    steps = [(StepAction.click, "f_002", None), (StepAction.fill, "f_003", "user")]
+    found = plan.precondition_problem(finding_id, check, attribute, value, steps)
+    assert (found is not None) is problem
+    if problem:
+        assert found.startswith("precondition checks the value steps[1] enters")
+
+
+@pytest.mark.parametrize(
+    ("pre", "message"),
+    [
+        ({"finding_id": "f_003", "check": "text_contains", "value": "user"}, "use value_equals or visible"),
+        ({"finding_id": "f_003", "check": "value_equals", "value": "user"}, "precondition checks the value steps[0]"),
+    ],
+)
+def test_draft_contradictory_precondition_is_retried_then_withheld(client, fake, pre, message):
+    s = ready_session(client)
+    bad = case(
+        title="Contradictory", preconditions=[{"description": "username can be filled", **pre}], steps=FILLS_EMAIL
+    )
+    fake.contents = [answer(bad, case())] * 3
+    events = run_plan(client, s.id)
+    assert events[-1].event == "job_done"
+    feedback = fake.messages[1][-1]["content"]
+    assert "preconditions[0]: " in feedback and message in feedback
+    stored = client.get(f"/api/v1/test_design/plans/{events[-1].data.result_id}").json()
+    assert [c["title"] for c in stored["content"]["cases"]] == ["Login fails with a wrong password"]
+
+
+def test_draft_allowed_checks_are_accepted(client, fake):
+    s = ready_session(client)
+    ok = case(
+        title="Allowed",
+        preconditions=[
+            {"description": "username is empty", "finding_id": "f_003", "check": "value_equals", "value": ""}
+        ],
+        steps=FILLS_EMAIL,
+        # an expected result may check the value the steps entered; text_contains on a button is fine
+        expected=[
+            {"finding_id": "f_003", "check": "value_equals", "value": "user"},
+            {"finding_id": "f_002", "check": "text_contains", "value": "Sign"},
+        ],
+    )
+    fake.contents = [answer(ok)]
+    events = run_plan(client, s.id)
+    assert events[-1].event == "job_done" and len(fake.messages) == 1
+
+
+@pytest.mark.parametrize(
+    ("items", "path", "message"),
+    [
+        ({"preconditions": [echeck("f_003", "u", "text_contains", value="user")]}, "preconditions[0]", "value_equals"),
+        ({"preconditions": [echeck("f_003", "u", "value_equals", value="user")]}, "preconditions[0]", "steps[0]"),
+        (
+            {"preconditions": [echeck("f_003", "u", "attribute_equals", "value", "user")]},
+            "preconditions[0]",
+            "steps[0]",
+        ),
+        ({"expected": [echeck("f_003", "u", "text_contains", value="user")]}, "expected[0]", "value_equals"),
+    ],
+)
+def test_edit_contradictory_check_is_rejected(client, fake, items, path, message):
+    tp_id = one_plan(client, fake)
+    bad = edit_case(tc_id="tc_1", steps=[estep("fill", "f_003", "user")], **items)
+    r = edit(client, tp_id, [bad])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_plan"
+    problems = r.json()["error"]["details"]["problems"]
+    assert problems[0]["tc_id"] == "tc_1" and problems[0]["path"] == path and message in problems[0]["message"]
+    assert client.get(f"/api/v1/test_design/plans/{tp_id}").json()["version"] == 1
+
+
+def test_edit_rule_b_ignores_expected_results(client, fake):
+    tp_id = one_plan(client, fake)
+    good = edit_case(
+        tc_id="tc_1",
+        steps=[estep("fill", "f_003", "user")],
+        preconditions=[echeck("f_003", "username is shown", "visible")],
+        expected=[echeck("f_003", "username kept", "value_equals", value="user")],
+    )
+    r = edit(client, tp_id, [good])
+    assert r.status_code == 200, r.text
+
+
+def test_legacy_plan_answer_is_refused_and_left_untouched(client, fake):
+    tp_id = one_plan(client, fake)
+    stored = client.get(f"/api/v1/test_design/plans/{tp_id}").json()
+    content = stored["content"]
+    # a version stored before 5.6: preconditions[1] checks the Email text that steps[0] fills in
+    content["cases"][0]["preconditions"][1].update(check="text_contains", value="test@example.com", basis="assumption")
+    store.append_version("test_plan", tp_id, content, session_id=stored["session_id"], created_by="tester")
+    v2 = client.get(f"/api/v1/test_design/plans/{tp_id}").json()
+    assert v2["version"] == 2
+
+    fake.contents = [plan_question("Does the account already exist?")]
+    turn = persist_turn(client, tp_id, run_clarify(client, tp_id)[-1].data.response_id)
+    r = client.post(f"/api/v1/test_design/plans/{tp_id}/clarification/{turn['clr_id']}/answer", json={"text": "yes"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_plan"
+    problems = r.json()["error"]["details"]["problems"]
+    assert {(p["tc_id"], p["path"]) for p in problems} == {("tc_1", "preconditions[1]")}
+    assert any("value_equals or visible" in p["message"] for p in problems)
+    assert any("steps[0] enters" in p["message"] for p in problems)
+    after = client.get(f"/api/v1/test_design/plans/{tp_id}").json()
+    assert after["version"] == 2 and after["content_sha256"] == v2["content_sha256"]
+
+
+# ---------------------------------------------------------------- not-renderable checks (Story 6.2)
+#
+# Built on codegen's fixture (tests/codegen_samples.py): every targeted Finding has a stored
+# locator, so an answered plan can go all the way through G1 and POST /api/v1/codegen/code.
+# full_plan()'s tc_2 has two untargeted checks: expected[1] "contact line" (visible) and
+# expected[2] "error message" (hidden); a test clears their `value` to make them unrenderable.
+
+USAGE = "usage/model_calls.jsonl"
+CONTACT_QUESTION = (
+    'tc_2 "Help page from a direct link" expects "contact line" to be visible on the page, '
+    "but no text was given to look for. What exact text does the page show?"
+)
+ERROR_QUESTION = (
+    'tc_2 "Help page from a direct link" expects "error message" to be hidden on the page, '
+    "but no text was given to look for. What exact text should not be shown?"
+)
+
+
+def unrenderable_plan(*, clear=("expected[1]",), assumption=False) -> tuple[str, str]:
+    """(tp_id, session_id) of a stored v1 whose tc_2 items in `clear` have no value."""
+    ses, ins, tp_id = new_id("ses"), new_id("ins"), new_id("tp")
+    store.write_once(context.inspection_path(ins), codegen_inspection(ins, ses))
+    data = full_plan(ins).model_dump(mode="json")
+    for path in clear:
+        data["cases"][1]["expected"][int(path[-2])]["value"] = None
+    if assumption:
+        data["cases"][0]["preconditions"][0]["basis"] = "assumption"
+    store.append_version("test_plan", tp_id, TestPlanContent.model_validate(data), session_id=ses, created_by="tester")
+    return tp_id, ses
+
+
+def clarify_turn(client, tp_id) -> dict:
+    """Run /clarify on the not-renderable path and return the turn it stored."""
+    done = run_clarify(client, tp_id)[-1]
+    assert done.event == "job_done" and done.data.result_kind == "clarification_turn"
+    return next(t for t in plan.load_turns(tp_id) if t.clr_id == done.data.result_id).model_dump(mode="json")
+
+
+def test_clarify_asks_assumptions_first_as_in_5_3(client, fake):
+    tp_id, _ = unrenderable_plan(assumption=True)
+    fake.contents = [plan_question("Does alice@example.com exist?")]
+    done = run_clarify(client, tp_id)[-1]
+    assert done.data.result_kind == "clarification" and done.data.response_id == done.job_id
+    prompt = fake.messages[-1][1]["content"]
+    assert '"tc_id":"tc_1"' in prompt and '"path":"preconditions[0]"' in prompt
+    turn = persist_turn(client, tp_id, done.data.response_id)
+    assert turn["reason"] == "assumption" and turn["path"] == "preconditions[0]"
+
+
+def test_clarify_unrenderable_check_with_a_code_built_question(client, fake):
+    tp_id, ses = unrenderable_plan()
+    usage_before = len(store.read_jsonl(USAGE))
+    events = run_clarify(client, tp_id)
+    done = events[-1]
+    assert done.event == "job_done" and done.data.result_kind == "clarification_turn"
+    assert done.data.response_id is None and done.data.result_id.startswith("clr_")
+
+    turns = client.get(f"/api/v1/test_design/plans/{tp_id}/clarification").json()
+    assert len(turns) == 1
+    turn = turns[0]
+    assert turn["clr_id"] == done.data.result_id
+    assert (turn["tc_id"], turn["path"], turn["reason"]) == ("tc_2", "expected[1]", "not_renderable")
+    assert turn["target"] is None and turn["question"] == CONTACT_QUESTION
+    assert turn["answer"] is None and not turn["skipped"]
+
+    assert fake.messages == []  # no model call
+    assert len(store.read_jsonl(USAGE)) == usage_before  # no usage line
+    assert not store.exists(agent_loop.response_path(ses, done.job_id))  # no AssistantResponse written
+
+
+def test_answer_sets_the_value_then_g1_and_codegen_succeed(client, fake):
+    tp_id, ses = unrenderable_plan()
+    turn = clarify_turn(client, tp_id)
+
+    r = client.post(
+        f"/api/v1/test_design/plans/{tp_id}/clarification/{turn['clr_id']}/answer", json={"text": "  Invalid password "}
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["version"] == 2 and body["created_by"] == "tester"
+    item = body["content"]["cases"][1]["expected"][1]
+    assert item["value"] == "Invalid password" and item["basis"] == "tester_confirmed"
+    assert item["description"] == "contact line" and item["check"] == "visible" and item["target"] is None
+    assert unrenderable(TestPlanContent.model_validate(body["content"])) == []
+
+    stored_turn = next(t for t in plan.load_turns(tp_id) if t.clr_id == turn["clr_id"])
+    assert stored_turn.answer == "Invalid password" and stored_turn.answered_at is not None
+
+    # the new version needs G1 again before code can be generated
+    r = client.post("/api/v1/codegen/code", json={"tp_id": tp_id, "version": 2})
+    assert r.status_code == 403
+    assert approve(client, tp_id, 2, body["content_sha256"]).status_code == 200
+    r = client.post("/api/v1/codegen/code", json={"tp_id": tp_id, "version": 2})
+    assert r.status_code == 201, r.text
+    assert fake.messages == []
+
+
+def test_answer_refused_by_the_edit_rules(client, fake):
+    tp_id, ses = unrenderable_plan()
+    turn = clarify_turn(client, tp_id)
+    stored = client.get(f"/api/v1/test_design/plans/{tp_id}").json()
+    content = stored["content"]
+    # a version stored before 5.6: text_contains on the Email field (f_001), which edits reject
+    content["cases"][0]["expected"][6].update(target=content["cases"][0]["expected"][7]["target"])
+    store.append_version("test_plan", tp_id, content, session_id=ses, created_by="tester")
+
+    r = client.post(f"/api/v1/test_design/plans/{tp_id}/clarification/{turn['clr_id']}/answer", json={"text": "x"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_plan"
+    assert client.get(f"/api/v1/test_design/plans/{tp_id}").json()["version"] == 2
+    assert plan.find_turn(tp_id, turn["clr_id"]).answer is None  # still open
+
+
+def test_skip_moves_to_the_next_unrenderable_check_then_nothing_is_left(client, fake):
+    tp_id, ses = unrenderable_plan(clear=("expected[1]", "expected[2]"))
+    first = clarify_turn(client, tp_id)
+    assert first["path"] == "expected[1]"
+    r = client.post(f"/api/v1/test_design/plans/{tp_id}/clarification/{first['clr_id']}/skip")
+    assert r.status_code == 200 and r.json()["skipped"] is True
+
+    second = clarify_turn(client, tp_id)
+    assert (second["path"], second["question"]) == ("expected[2]", ERROR_QUESTION)
+    client.post(f"/api/v1/test_design/plans/{tp_id}/clarification/{second['clr_id']}/skip")
+
+    r = client.post(f"/api/v1/test_design/plans/{tp_id}/clarify")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "no_open_assumptions"
+    assert r.json()["error"]["message"] == "nothing left to clarify"
+    assert client.get(f"/api/v1/test_design/plans/{tp_id}").json()["version"] == 1  # skips write nothing
+
+    # a skip keeps generation blocked
+    stored = client.get(f"/api/v1/test_design/plans/{tp_id}").json()
+    gates.record(
+        "G1", ses, target=VersionRef(kind="test_plan", id=tp_id, version=1), content_sha256=stored["content_sha256"]
+    )
+    r = client.post("/api/v1/codegen/code", json={"tp_id": tp_id, "version": 1})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_renderable"
+    assert fake.messages == []
+
+
+def test_nothing_to_clarify_when_plan_is_renderable(client, fake):
+    tp_id, _ = unrenderable_plan(clear=())
+    r = client.post(f"/api/v1/test_design/plans/{tp_id}/clarify")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "no_open_assumptions"
+    assert fake.messages == []
+
+
+def test_turns_stored_before_6_2_load_as_assumption(client, fake):
+    tp_id, _ = unrenderable_plan(clear=())
+    old = {"clr_id": "clr_old", "tc_id": "tc_1", "path": "preconditions[0]", "question": "Q?", "skipped": True}
+    store.update_json(plan.clarification_path(tp_id), lambda _: {"turns": [old]}, expected_rev=None)
+    turns = client.get(f"/api/v1/test_design/plans/{tp_id}/clarification").json()
+    assert [t["reason"] for t in turns] == ["assumption"]
+
+
+def test_repeated_clarify_reuses_the_open_unrenderable_turn(client, fake):
+    tp_id, _ = unrenderable_plan()
+    first = clarify_turn(client, tp_id)
+    second = clarify_turn(client, tp_id)  # double click / retry before answering
+    assert second["clr_id"] == first["clr_id"]
+    assert len(plan.load_turns(tp_id)) == 1
+
+
+# ---------------------------------------------------------------- approved / unrenderable (Story 6.6)
+
+
+def test_approved_is_read_back_and_belongs_to_one_version(client, fake):
+    tp_id, stored = clean_plan(client, fake)
+    assert (stored["approved"], stored["unrenderable"]) == (False, [])
+    assert approve(client, tp_id, stored["version"], stored["content_sha256"]).status_code == 200
+    url = f"/api/v1/test_design/plans/{tp_id}"
+    assert client.get(url).json()["approved"] is True
+    cases = stored["content"]["cases"]
+    cases[0]["title"] = "Reworded"
+    r = client.put(url, json={"cases": cases}, headers={"If-Match": str(stored["version"])})
+    assert r.status_code == 200, r.text
+    assert r.json()["approved"] is False
+    assert client.get(url).json()["approved"] is False
+    assert client.get(url, params={"version": stored["version"]}).json()["approved"] is True
+
+
+def test_approval_of_another_hash_does_not_count(client, fake):
+    tp_id, stored = clean_plan(client, fake)
+    target = VersionRef(kind="test_plan", id=tp_id, version=stored["version"])
+    gates.record(gates.Gate.G1, stored["session_id"], target=target, content_sha256="ab" * 32)
+    assert client.get(f"/api/v1/test_design/plans/{tp_id}").json()["approved"] is False
+
+
+def test_plan_version_lists_unrenderable_checks(client, fake):
+    tp_id, _ = unrenderable_plan(clear=("expected[1]",))
+    body = client.get(f"/api/v1/test_design/plans/{tp_id}").json()
+    assert body["unrenderable"] == [{"tc_id": "tc_2", "path": "expected[1]"}]
+    turn = clarify_turn(client, tp_id)
+    url = f"/api/v1/test_design/plans/{tp_id}/clarification/{turn['clr_id']}/answer"
+    r = client.post(url, json={"text": "Call us"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["unrenderable"], r.json()["approved"]) == ([], False)

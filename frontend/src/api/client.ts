@@ -87,3 +87,15 @@ export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message
   return String(error)
 }
+
+/** One line per item of a 422's `details.problems` ({tc_id, path, message}), e.g.
+ * "tc_1 preconditions[0]: text_contains can't read a field's value; ..."; [] for any other error. */
+export function problemLines(error: unknown): string[] {
+  if (!(error instanceof ApiRequestError)) return []
+  const details = error.error.details as { problems?: unknown } | null | undefined
+  const problems = details?.problems
+  if (!Array.isArray(problems)) return []
+  return problems.map((p: { tc_id?: string | null; path?: string; message?: string }) =>
+    `${[p.tc_id, p.path].filter(Boolean).join(' ')}: ${p.message ?? ''}`,
+  )
+}

@@ -11,7 +11,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-ID_PREFIXES = ("ses", "ins", "tp", "tc", "code", "run", "rep", "call", "resp", "clr")
+ID_PREFIXES = ("ses", "ins", "tp", "tc", "code", "run", "rep", "call", "resp", "clr", "vfy")
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 

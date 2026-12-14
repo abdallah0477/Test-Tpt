@@ -14,6 +14,7 @@ import shutil
 import threading
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from contracts import (
@@ -28,8 +29,10 @@ from contracts import (
     JobFailedEvent,
     JobProgressEvent,
     JobQueuedEvent,
+    LocatorCheckResult,
     ProgressData,
     QueuedData,
+    VerifyLocatorsRequest,
     utc_now,
 )
 from playwright.sync_api import sync_playwright
@@ -37,14 +40,15 @@ from playwright.sync_api import sync_playwright
 from app import exchange
 from app.config import Settings
 from app.events import EventBus
-from app.inspect_page import JobDeadline, SessionState, inspect, origin_of
+from app.inspect_page import Emit, JobDeadline, SessionState, inspect, origin_of
+from app.verify_page import verify_page
 
 log = logging.getLogger("runner")
 
 
 @dataclass
 class Job:
-    kind: str  # "inspect", "reinspect" or "close"
+    kind: str  # "inspect", "reinspect", "verify" or "close"
     request: Any
     future: Future = field(default_factory=Future)
 
@@ -79,8 +83,8 @@ class Worker:
         with self._lock:
             return job_id in self._waiting
 
-    def submit_inspect(self, kind: str, request: InspectRequest) -> tuple[int, Future]:
-        """Queue an inspection; returns (jobs ahead of it, a future that resolves when it is done)."""
+    def submit_inspect(self, kind: str, request: InspectRequest | VerifyLocatorsRequest) -> tuple[int, Future]:
+        """Queue an inspection or a locator check ("verify"); returns (jobs ahead, a future resolved when done)."""
         with self._lock:
             position = len(self._waiting)
             self._waiting.append(request.job_id)
@@ -109,6 +113,9 @@ class Worker:
                 try:
                     if job.kind == "close":
                         job.future.set_result(self._close(job.request))
+                    elif job.kind == "verify":
+                        self._verify_job(job)
+                        job.future.set_result(True)
                     else:
                         self._inspect_job(job)
                         job.future.set_result(True)
@@ -184,13 +191,8 @@ class Worker:
     def _inspect_job(self, job: Job) -> None:
         request: InspectRequest = job.request
         job_id = request.job_id
-        out_dir = exchange.job_dir(self.settings.exchange_dir, job_id)
-        if out_dir.exists():
-            shutil.rmtree(out_dir)  # leftovers of a crashed attempt; DONE was never written
-        out_dir.mkdir(parents=True)
-
-        def emit(step: str, message: str) -> None:
-            self.bus.publish(JobProgressEvent(job_id=job_id, step=step, data=ProgressData(message=message)))
+        out_dir = self._fresh_out_dir(job_id)
+        emit = self._emitter(job_id)
 
         log.info("job started", extra={"job_id": job_id, "session_id": request.session_id})
         try:
@@ -240,6 +242,63 @@ class Worker:
                 data=DoneData(result_kind="inspection", result_id=job_id, inspection_status=status),
             )
         )
+
+    def _verify_job(self, job: Job) -> None:
+        request: VerifyLocatorsRequest = job.request
+        job_id = request.job_id
+        out_dir = self._fresh_out_dir(job_id)
+        crash: Exception | None = None
+
+        log.info("job started", extra={"job_id": job_id, "session_id": request.session_id})
+        try:
+            session, _ = self._session(request.session_id, request.allowed_origins)
+            page = session.context.pages[0] if session.context.pages else session.context.new_page()
+            result = verify_page(
+                page,
+                job_id=job_id,
+                session_id=request.session_id,
+                url=request.url,
+                to_check=request.locators,
+                load_timeout_ms=request.load_timeout_ms,
+                state=session.state,
+                emit=self._emitter(job_id),
+                deadline=JobDeadline(self.settings.job_timeout_ms),
+            )
+        except Exception as error:
+            log.exception("locator check crashed", extra={"job_id": job_id})
+            crash = error
+            # Still write a result and DONE so the backend never waits for nothing.
+            result = LocatorCheckResult(
+                job_id=job_id,
+                session_id=request.session_id,
+                browser_ms=0,
+                status="runner_error",
+                reason=f"The Runner failed while checking locators ({type(error).__name__}). Verify again.",
+            )
+
+        exchange.write_json(out_dir / "result.json", result)
+        exchange.write_done(out_dir)
+        if crash is not None:
+            body = ErrorBody(code="runner_error", message=f"{type(crash).__name__}: {crash}"[:500])
+            self.bus.publish(JobFailedEvent(job_id=job_id, step="done", data=FailedData(error=body)))
+            return
+        log.info("job done", extra={"job_id": job_id, "status": result.status})
+        self.bus.publish(
+            JobDoneEvent(job_id=job_id, step="done", data=DoneData(result_kind="locator_check", result_id=job_id))
+        )
+
+    def _fresh_out_dir(self, job_id: str) -> Path:
+        out_dir = exchange.job_dir(self.settings.exchange_dir, job_id)
+        if out_dir.exists():
+            shutil.rmtree(out_dir)  # leftovers of a crashed attempt; DONE was never written
+        out_dir.mkdir(parents=True)
+        return out_dir
+
+    def _emitter(self, job_id: str) -> Emit:
+        def emit(step: str, message: str) -> None:
+            self.bus.publish(JobProgressEvent(job_id=job_id, step=step, data=ProgressData(message=message)))
+
+        return emit
 
 
 def _quietly(fn: Any) -> None:

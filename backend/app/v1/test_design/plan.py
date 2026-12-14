@@ -15,6 +15,7 @@
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from contracts import (
     Basis,
@@ -37,6 +38,7 @@ from pydantic import ValidationError
 
 from app.utils import store
 from app.utils.agent_loop import LoopScope
+from app.utils.code_render import unrenderable
 from app.v1.test_design.schemas import (
     DraftCase,
     DraftCheck,
@@ -116,6 +118,29 @@ def check_problem(check: CheckKind, finding: Finding) -> str | None:
         return f"{check} needs a checkbox or radio; {_what(finding)} is not one"
     if check is CheckKind.value_equals and not (is_text_field(finding) or is_select(finding)):
         return f"value_equals needs a text field or <select>; {_what(finding)} is not one"
+    if check is CheckKind.text_contains and finding.tag in ("input", "textarea", "select"):
+        return f"text_contains can't read a field's value; {_what(finding)} is a field: use value_equals or visible"
+    return None
+
+
+VALUE_CHECKS = (CheckKind.value_equals, CheckKind.text_contains)
+
+
+def precondition_problem(
+    finding_id: str | None,
+    check: CheckKind | None,
+    attribute: str | None,
+    value: str | None,
+    steps: list[tuple[StepAction, str | None, str | None]],
+) -> str | None:
+    """Why a precondition contradicts the case's own steps, or None: it checks the value that a
+    fill/select step of the same case enters into the same Finding. `steps` is (action, finding_id, value)."""
+    reads_value = check in VALUE_CHECKS or (check is CheckKind.attribute_equals and attribute == "value")
+    if not reads_value or finding_id is None or value is None:
+        return None
+    for i, (action, step_finding_id, step_value) in enumerate(steps):
+        if action in (StepAction.fill, StepAction.select) and step_finding_id == finding_id and step_value == value:
+            return f"precondition checks the value steps[{i}] enters; check the field before it is filled, e.g. visible"
     return None
 
 
@@ -261,12 +286,17 @@ def case_problems(case: DraftCase, scope: LoopScope) -> list[str]:
         finding = target(f"steps[{i}]", step.finding_id)
         if finding is not None and (problem := action_problem(step.action, finding)):
             problems.append(f"steps[{i}]: {problem}")
+    draft_steps = [(s.action, s.finding_id, s.value) for s in case.steps]
     for name, items in (("preconditions", case.preconditions), ("expected", case.expected)):
         for i, item in enumerate(items):
             if item.check is None:  # free-text precondition; its finding_id is dropped in to_case
                 continue
             finding = target(f"{name}[{i}]", item.finding_id)
             if finding is not None and item.check is not None and (problem := check_problem(item.check, finding)):
+                problems.append(f"{name}[{i}]: {problem}")
+            if name == "preconditions" and (
+                problem := precondition_problem(item.finding_id, item.check, item.attribute, item.value, draft_steps)
+            ):
                 problems.append(f"{name}[{i}]: {problem}")
     if not problems:  # the stored contract's shape rules (goto has no target, fill needs a value, ...)
         try:
@@ -373,6 +403,8 @@ def build_edit_case(
             for e in exc.errors()[:1]:
                 problem(path, e["msg"].removeprefix("Value error, "))
 
+    step_refs = [(s.action, s.target.finding_id if s.target else None, s.value) for s in draft.steps]
+
     def build_checks(
         name: str, items: list[EditPrecondition] | list[EditExpected], model_cls: type, basis_page_url: str
     ) -> list:
@@ -383,6 +415,11 @@ def build_edit_case(
             if err:
                 problem(path, err)
             elif item.check is not None and finding is not None and (fit := check_problem(item.check, finding)):
+                problem(path, fit)
+            target_id = item.target.finding_id if item.target else None
+            if name == "preconditions" and (
+                fit := precondition_problem(target_id, item.check, item.attribute, item.value, step_refs)
+            ):
                 problem(path, fit)
             try:
                 basis = recomputed_basis(item.basis, item.check, finding, item.attribute, item.value, basis_page_url)
@@ -482,6 +519,8 @@ def apply_edit(
 # client, never the model. Answering an open assumption builds one EditPlanRequest internally and
 # calls apply_edit()/build_edit_case() above: it is not a second, narrower rewrite of that logic.
 
+ClarificationReason = Literal["assumption", "not_renderable"]
+
 _ITEM_PATH = re.compile(r"^(preconditions|expected)\[(\d+)\]$")
 
 
@@ -522,6 +561,32 @@ def next_open_assumption(content: TestPlanContent, turns: list[PlanClarification
     return None
 
 
+def next_unrenderable(content: TestPlanContent, turns: list[PlanClarificationTurn]) -> OpenAssumption | None:
+    """Story 6.2's pick, used only when no open assumption is left: the first check that
+    code_render.unrenderable() lists (the same rule codegen refuses with 409 not_renderable),
+    not excluded by a skipped turn."""
+    excluded = _skipped_keys(turns)
+    for found in unrenderable(content):
+        key = (found["tc_id"], found["path"])
+        item = resolve_item(content, *key)
+        if key not in excluded and item is not None:
+            return OpenAssumption(found["tc_id"], found["path"], item)
+    return None
+
+
+def unrenderable_question(tc_id: str, case_title: str, item: Precondition | ExpectedResult) -> str:
+    """The code-built question for an untargeted visible/hidden check with no text (no model call).
+    Plan text is quoted as data only."""
+    if item.check is CheckKind.hidden:
+        state, ask = "hidden", "should not be shown"
+    else:
+        state, ask = "visible", "does the page show"
+    return (
+        f'{tc_id} "{case_title}" expects "{item.description or item.check}" to be {state} on the page, '
+        f"but no text was given to look for. What exact text {ask}?"
+    )
+
+
 def resolve_item(content: TestPlanContent, tc_id: str, path: str) -> Precondition | ExpectedResult | None:
     """The item a stored turn targets, or None when it no longer resolves in `content`
     (the case was deleted, or the item was removed)."""
@@ -548,11 +613,18 @@ def load_turns(tp_id: str) -> list[PlanClarificationTurn]:
     return [PlanClarificationTurn.model_validate(t) for t in data.get("turns", [])]
 
 
-def add_turn(tp_id: str, question: str, item: OpenAssumption) -> PlanClarificationTurn:
+def add_turn(
+    tp_id: str, question: str, item: OpenAssumption, reason: ClarificationReason = "assumption"
+) -> PlanClarificationTurn:
     """Persist a new, unanswered turn for the item code targeted. update_json's rev counter is
     turn bookkeeping only, not a content version (not store.append_version)."""
     turn = PlanClarificationTurn(
-        clr_id=new_id("clr"), tc_id=item.tc_id, path=item.path, target=item.item.target, question=question
+        clr_id=new_id("clr"),
+        tc_id=item.tc_id,
+        path=item.path,
+        reason=reason,
+        target=item.item.target,
+        question=question,
     )
 
     def change(current: dict) -> dict:
@@ -616,10 +688,15 @@ def _to_edit_case(case: TestCase) -> EditTestCase:
     )
 
 
-def build_answer_edit(content: TestPlanContent, tc_id: str, path: str, text: str) -> EditPlanRequest:
+def build_answer_edit(
+    content: TestPlanContent, tc_id: str, path: str, text: str, reason: ClarificationReason = "assumption"
+) -> EditPlanRequest:
     """One EditPlanRequest with the targeted item's description replaced by the tester's wording
     and basis claimed as tester_confirmed; apply_edit() recomputes basis as usual, so holds_now()
     proving it true still wins (upgrading it to observed).
+
+    For a `not_renderable` turn (Story 6.2) the answer is the exact text to look for, so it
+    becomes the check's `value` instead, and `description`/`check` stay as they are.
 
     Only `description` takes the tester's words -- `check`/`attribute`/`value` are left exactly as
     the model proposed them. Overwriting `value` with free-text wording would be fine for a
@@ -636,7 +713,10 @@ def build_answer_edit(content: TestPlanContent, tc_id: str, path: str, text: str
         edit_case = _to_edit_case(case)
         if case.tc_id == tc_id:
             items = edit_case.preconditions if kind == "preconditions" else edit_case.expected
-            items[index].description = text
+            if reason == "not_renderable":
+                items[index].value = text
+            else:
+                items[index].description = text
             items[index].basis = Basis.tester_confirmed
         cases.append(edit_case)
     return EditPlanRequest(cases=cases)

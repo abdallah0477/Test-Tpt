@@ -1,7 +1,7 @@
 """Stored and boundary models shared by the backend and the Runner (AD-3).
 
 Phase 1 models plus the version envelope (AD-5), and the Phase 2 content models
-as they are built: TestPlanContent (Story 5.1). TestCode, Repair and RunResult follow.
+as they are built: TestPlanContent (Story 5.1), TestCodeContent (Story 6.1). Repair and RunResult follow.
 """
 
 from datetime import UTC, datetime
@@ -222,11 +222,17 @@ class PlanClarificationTurn(Model):
     """One turn of a test plan's clarification flow (Story 5.3), stored in
     artifacts/test_plan/{tp_id}/clarification.json. Keyed by {tc_id, path} (the same addressing
     5.2's edit problems use, e.g. "preconditions[0]", "expected[2]"), not by plan version, so a
-    turn survives later unrelated edits."""
+    turn survives later unrelated edits.
+
+    `reason` says why the item was asked about: `assumption` (5.3, a model-phrased question about
+    an unconfirmed item; the answer rewords `description`) or `not_renderable` (6.2, a code-built
+    question about an untargeted visible/hidden check with no text; the answer becomes `value`).
+    Turns stored before 6.2 have no `reason` and load as `assumption`."""
 
     clr_id: str
     tc_id: str = Field(pattern=r"^tc_\d+$")
     path: str = Field(pattern=r"^(preconditions|expected)\[\d+\]$")
+    reason: Literal["assumption", "not_renderable"] = "assumption"
     target: FindingRef | None = None
     question: str
     answer: str | None = None
@@ -433,6 +439,173 @@ class TestPlanContent(Model):
             for ref in targets:
                 if ref is not None and ref.inspection_id != self.inspection_id:
                     raise ValueError(f"{case.tc_id} cites {ref.finding_id} of another Inspection")
+        return self
+
+
+# ---------------------------------------------------------------- test code (AD-12, Story 6.1)
+#
+# `content` of a test_code version. The .py files are always rendered from it
+# (backend utils/code_render.render_code) and are never the source of truth. Cases keep
+# the approved steps and checks, with each Finding target replaced by a member name.
+
+
+class CodeStep(Model):
+    """One approved step; `member` names a PageObject member (None only for goto)."""
+
+    action: StepAction
+    member: str | None = None
+    value: str | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> "CodeStep":
+        if (self.action is StepAction.goto) == (self.member is not None):
+            raise ValueError("goto has no member; every other action needs one")
+        if self.action in VALUE_ACTIONS and self.value is None:
+            raise ValueError(f"{self.action} needs a value")
+        return self
+
+
+class CodeCheck(Model):
+    """One approved check (an expected result, or a precondition that has a check)."""
+
+    member: str | None = None
+    description: str | None = None
+    check: CheckKind
+    attribute: str | None = None
+    value: str | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> "CodeCheck":
+        if self.check is CheckKind.url_contains and self.member is not None:
+            raise ValueError("url_contains has no member")
+        if self.member is None and self.check not in UNTARGETED_CHECKS:
+            raise ValueError(f"{self.check} needs a member")
+        if self.check in VALUE_CHECKS and self.value is None:
+            raise ValueError(f"{self.check} needs a value")
+        if (self.check is CheckKind.attribute_equals) != bool(self.attribute):
+            raise ValueError("attribute is set exactly for attribute_equals")
+        return self
+
+
+class CodeCase(Model):
+    """One approved test case as code. Free-text preconditions are kept as `notes`."""
+
+    tc_id: str = Field(pattern=r"^tc_\d+$")
+    test_name: str = Field(pattern=r"^test_[a-z0-9_]*$", max_length=40)
+    title: str
+    purpose: str = ""
+    notes: list[str] = Field(default_factory=list, description="Free-text preconditions (not automated)")
+    preconditions: list[CodeCheck] = Field(default_factory=list)
+    steps: list[CodeStep] = Field(min_length=1)
+    expected: list[CodeCheck] = Field(min_length=1)
+
+
+class Member(Model):
+    """A page-object member: the locator identity (strategy, args) and the Finding it locates."""
+
+    name: str = Field(pattern=r"^[a-z_][a-z0-9_]*$", max_length=40)
+    finding: FindingRef
+    strategy: LocatorStrategy
+    args: dict[str, LocatorArgValue]
+    swapped: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,  # absent when false, so older stored versions keep their hashes
+        description="The tester chose this locator (Story 6.5); regeneration keeps it",
+    )
+
+    @model_validator(mode="after")
+    def _args(self) -> "Member":
+        check_args(self.strategy.value, self.args)
+        return self
+
+
+class PageObject(Model):
+    class_name: str = Field(pattern=r"^[A-Z][A-Za-z0-9]*$", max_length=40)
+    module: str = Field(pattern=r"^[a-z_][a-z0-9_]*$", max_length=40)
+    url: str
+    members: list[Member] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique(self) -> "PageObject":
+        names = [m.name for m in self.members]
+        if len(names) != len(set(names)):
+            raise ValueError("member names must be unique within a page object")
+        return self
+
+
+class TestCodeContent(Model):
+    """`content` of a test_code version (AD-12). One PageObject per Inspection; a plan has one Inspection."""
+
+    __test__ = False  # not a pytest class
+
+    tp_id: str
+    plan_version: int = Field(ge=1)
+    inspection_id: str
+    page_objects: list[PageObject] = Field(min_length=1, max_length=1)
+    cases: list[CodeCase] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "TestCodeContent":
+        for name, values in (
+            ("tc_id", [c.tc_id for c in self.cases]),
+            ("test_name", [c.test_name for c in self.cases]),
+        ):
+            if len(values) != len(set(values)):
+                raise ValueError(f"{name} values must be unique")
+        members = {m.name for po in self.page_objects for m in po.members}
+        for case in self.cases:
+            for item in [*case.preconditions, *case.steps, *case.expected]:
+                if item.member is not None and item.member not in members:
+                    raise ValueError(f"{case.tc_id} uses unknown member {item.member!r}")
+        for po in self.page_objects:
+            for m in po.members:
+                if m.finding.inspection_id != self.inspection_id:
+                    raise ValueError(f"member {m.name} cites another Inspection")
+        return self
+
+
+class ValidationProblem(Model):
+    """One finding of a code validation: where it is, which rule, and (for locators) which member."""
+
+    file: str | None = Field(default=None, description="Rendered file path, e.g. pages/login_page.py")
+    line: int | None = Field(default=None, ge=1)
+    rule: str = Field(
+        description="static: syntax | allowlist | locator | ruff_unavailable | a ruff code, e.g. F401; "
+        "live: locator_live | unreachable | timeout | runner_error | gate"
+    )
+    message: str
+    member: str | None = None
+
+
+class MemberCount(Model):
+    """How many elements one member's locator matched on the live page."""
+
+    member: str
+    match_count: int = Field(ge=0)
+
+
+class ValidationRecord(Model):
+    """One line of artifacts/test_code/{code}/validation.jsonl, appended by v1/codegen (Stories 6.3, 6.4).
+
+    `passed` is true only with zero problems. `counts`, `final_url` and `browser_ms` belong to
+    `live` records; they are null on `static` ones.
+    """
+
+    code_id: str
+    version: int = Field(ge=1)
+    content_sha256: str
+    kind: Literal["static", "live"]
+    passed: bool
+    problems: list[ValidationProblem] = Field(default_factory=list)
+    checked_at: UtcDatetime = Field(default_factory=utc_now)
+    counts: list[MemberCount] | None = None
+    final_url: str | None = None
+    browser_ms: int | None = Field(default=None, ge=0, description="Runner browser time; never model time")
+
+    @model_validator(mode="after")
+    def _passed(self) -> "ValidationRecord":
+        if self.passed != (not self.problems):
+            raise ValueError("passed must be true exactly when there are no problems")
         return self
 
 

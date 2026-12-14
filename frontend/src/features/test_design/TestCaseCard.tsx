@@ -1,45 +1,105 @@
 // One test case: title/purpose, preconditions/expected (basis badge + FindingLink), steps.
-// Editable fields (title, purpose, a precondition/expected's text and basis) render only when
-// `draft`/`onChange` are given (Edit mode); steps stay read-only -- they are the structural,
+// Editable fields (title, purpose, a precondition/expected's check kind/attribute/value and basis)
+// render only when `draft`/`onChange` are given (Edit mode); steps stay read-only -- they are the structural,
 // Finding-targeted part of the case and are not part of this story's edit surface.
-import type { EditPrecondition, EditTestCase, ExpectedResult, Precondition, TestCase, TestStep } from '../../api/types'
+import type { EditPrecondition, EditTestCase, TestCase, TestStep } from '../../api/types'
 import { FindingLink } from '../assistant/ResponseSections'
-
-type CheckItem = Precondition | ExpectedResult | EditPrecondition
-
-function checkText(item: CheckItem): string {
-  const parts = [item.description, item.check ? `${item.check}${item.attribute ? ` ${item.attribute}` : ''}` : null, item.value]
-  return parts.filter((p): p is string => !!p).join(' — ')
-}
+import { CHECK_KINDS, VALUE_CHECKS, checkSentence, useTargetName, type CheckItem, type CheckKind } from './checkSentence'
 
 function BasisBadge({ basis }: { basis: CheckItem['basis'] }) {
   return <span className={`badge badge-${basis}`}>{basis.replace('_', ' ')}</span>
 }
 
-/** One precondition/expected result: text + basis badge + FindingLink; editable when `onChange` is given. */
-function CheckRow({ item, onChange }: { item: CheckItem; onChange?: (next: EditPrecondition) => void }) {
+/** One precondition/expected result: description, the check that will run (in plain words) + FindingLink,
+ * basis badge; editable when `onChange` is given. Any change to the check sets basis back to `assumption`,
+ * so "Tester confirmed" is always about the check shown (Story 5.6). The target Finding never changes:
+ * it is taken from `original` (the stored item), dropped only for a note or a URL check, which have none. */
+function CheckRow({
+  item,
+  original,
+  label,
+  allowNone,
+  onChange,
+}: {
+  item: CheckItem
+  original?: CheckItem
+  label: string
+  allowNone: boolean
+  onChange?: (next: EditPrecondition) => void
+}) {
   const editable = item.basis !== 'observed' // code recomputes `observed`; never editable by the tester
+  const targetName = useTargetName(item.target)
+  const sentence = checkSentence(item, targetName)
+
+  function changeKind(kind: CheckKind | null) {
+    if (!onChange) return
+    const keepsTarget = kind !== null && kind !== 'url_contains'
+    onChange({
+      ...item,
+      check: kind,
+      target: keepsTarget ? (original?.target ?? item.target ?? null) : null,
+      attribute: kind === 'attribute_equals' ? (item.attribute ?? '') : null,
+      value: kind !== null && VALUE_CHECKS.includes(kind) ? (item.value ?? '') : null,
+      basis: 'assumption',
+    })
+  }
+
   return (
     <li className="plan-check">
       <span className="plan-check-text">
-        {checkText(item)}
-        {item.target && (
-          <>
-            {' '}
-            <FindingLink findingRef={item.target} />
-          </>
-        )}
+        {item.description}
+        <span className="plan-check-sentence">
+          {item.description ? ' ' : ''}Check: {sentence}
+          {item.target && (
+            <>
+              {' '}
+              <FindingLink findingRef={item.target} />
+            </>
+          )}
+        </span>
       </span>
       <BasisBadge basis={item.basis} />
       {onChange && editable && (
-        <label className="plan-check-confirm">
-          <input
-            type="checkbox"
-            checked={item.basis === 'tester_confirmed'}
-            onChange={(e) => onChange({ ...item, basis: e.target.checked ? 'tester_confirmed' : 'assumption' })}
-          />
-          Tester confirmed
-        </label>
+        <>
+          <span className="plan-check-edit">
+            <select
+              aria-label={`Check kind of ${label}`}
+              value={item.check ?? ''}
+              onChange={(e) => changeKind(e.target.value === '' ? null : (e.target.value as CheckKind))}
+            >
+              {(allowNone || item.check == null) && <option value="">none (note only)</option>}
+              {CHECK_KINDS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {kind}
+                </option>
+              ))}
+            </select>
+            {item.check === 'attribute_equals' && (
+              <input
+                aria-label={`Attribute of ${label}`}
+                placeholder="attribute"
+                value={item.attribute ?? ''}
+                onChange={(e) => onChange({ ...item, attribute: e.target.value, basis: 'assumption' })}
+              />
+            )}
+            {item.check != null && VALUE_CHECKS.includes(item.check) && (
+              <input
+                aria-label={`Value of ${label}`}
+                placeholder="value"
+                value={item.value ?? ''}
+                onChange={(e) => onChange({ ...item, value: e.target.value, basis: 'assumption' })}
+              />
+            )}
+          </span>
+          <label className="plan-check-confirm">
+            <input
+              type="checkbox"
+              checked={item.basis === 'tester_confirmed'}
+              onChange={(e) => onChange({ ...item, basis: e.target.checked ? 'tester_confirmed' : 'assumption' })}
+            />
+            Tester confirmed
+          </label>
+        </>
       )}
     </li>
   )
@@ -113,7 +173,14 @@ export function TestCaseCard({
           <h5>Preconditions</h5>
           <ul className="plan-checks">
             {preconditions.map((item, i) => (
-              <CheckRow key={i} item={item} onChange={editing ? (next) => patchPrecondition(i, next) : undefined} />
+              <CheckRow
+                key={i}
+                item={item}
+                original={(testCase.preconditions ?? [])[i]}
+                label={`precondition ${i + 1} of case ${number}`}
+                allowNone
+                onChange={editing ? (next) => patchPrecondition(i, next) : undefined}
+              />
             ))}
           </ul>
         </>
@@ -137,7 +204,14 @@ export function TestCaseCard({
       <h5>Expected</h5>
       <ul className="plan-checks">
         {expected.map((item, i) => (
-          <CheckRow key={i} item={item} onChange={editing ? (next) => patchExpected(i, next) : undefined} />
+          <CheckRow
+            key={i}
+            item={item}
+            original={testCase.expected[i]}
+            label={`expected result ${i + 1} of case ${number}`}
+            allowNone={false}
+            onChange={editing ? (next) => patchExpected(i, next) : undefined}
+          />
         ))}
       </ul>
     </li>

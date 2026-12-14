@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 12-09-2026 16:25
-last_updated: '2026-12-13'
+last_updated: '2026-12-14'
 project: Test-Tpt
 project_key: NOKEY
 tracking_system: file-system
@@ -74,4 +74,19 @@ development_status:
   5-3-clarify-expected-behaviour-during-test-design: done
   5-4-approve-one-exact-plan-version-g1: done
   5-5-test-plan-panel-in-the-ui: done
+  5-6-catch-and-show-contradictory-checks-during-test-design: done
   epic-5-retrospective: optional
+
+  epic-6: done
+  6-1-generate-page-object-code-from-an-approved-plan-version: done
+  6-2-clarify-checks-that-can-t-be-turned-into-code: done
+  6-3-static-validation-of-generated-code: done
+  6-4-live-locator-verification-in-the-runner: done
+  6-5-swap-a-locator-and-approve-the-code-g2: done
+  6-6-code-review-panel-in-the-ui: done
+  epic-6-retrospective: optional
+
+  epic-7: backlog
+  epic-8: backlog
+  epic-9: backlog
+  epic-10: backlog

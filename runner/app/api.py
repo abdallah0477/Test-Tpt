@@ -3,6 +3,7 @@
     GET  /health            {"status": "ok", ...}
     POST /inspect           InspectRequest -> JobAccepted (202)
     POST /reinspect         InspectRequest -> JobAccepted (202); reuses the session's browser context
+    POST /verify_locators   VerifyLocatorsRequest -> JobAccepted (202); counts locators (Story 6.4)
     POST /close             CloseRequest -> {"session_id", "closed"}
     GET  /events?job_id=    SSE stream of contracts SseEvent envelopes
 
@@ -12,7 +13,7 @@ Start it with: uvicorn app.api:app --port 8100 --workers 1
 import asyncio
 from contextlib import asynccontextmanager
 
-from contracts import CloseRequest, InspectRequest, JobAccepted
+from contracts import CloseRequest, InspectRequest, JobAccepted, VerifyLocatorsRequest
 from fastapi import FastAPI, HTTPException
 from sse_starlette import EventSourceResponse
 
@@ -47,7 +48,7 @@ def health() -> dict:
     return {"status": "ok", "headless": app.state.settings.headless, "sessions": len(app.state.worker.session_ids())}
 
 
-def _accept(kind: str, request: InspectRequest) -> JobAccepted:
+def _accept(kind: str, request: InspectRequest | VerifyLocatorsRequest) -> JobAccepted:
     worker: Worker = app.state.worker
     try:
         out_dir = exchange.job_dir(app.state.settings.exchange_dir, request.job_id)
@@ -67,6 +68,11 @@ def inspect(request: InspectRequest) -> JobAccepted:
 @app.post("/reinspect", status_code=202)
 def reinspect(request: InspectRequest) -> JobAccepted:
     return _accept("reinspect", request)
+
+
+@app.post("/verify_locators", status_code=202)
+def verify_locators(request: VerifyLocatorsRequest) -> JobAccepted:
+    return _accept("verify", request)
 
 
 @app.post("/close")

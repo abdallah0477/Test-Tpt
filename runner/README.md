@@ -9,9 +9,10 @@ port 8100, reachable only on the internal compose network. Uses the shared
 
 | File | What it does |
 | --- | --- |
-| `app/api.py` | FastAPI: `GET /health`, `POST /inspect`, `POST /reinspect`, `POST /close`, `GET /events` |
+| `app/api.py` | FastAPI: `GET /health`, `POST /inspect`, `POST /reinspect`, `POST /verify_locators`, `POST /close`, `GET /events` |
 | `app/worker.py` | One worker thread, FIFO queue, one job at a time; owns the browser and one context per session; origin allowlist |
 | `app/inspect_page.py` | One inspection: load, extract, locators, screenshot, crops; failure states |
+| `app/verify_page.py` | One locator check: load the page, count each locator; nothing is clicked or typed |
 | `app/extract.py` | Deterministic JS extraction of interactive elements into Findings |
 | `app/locators.py` | Locator candidates, live match counts, ranking and reliability |
 | `app/events.py` | Thread-safe SSE fan-out with replay of recent events |
@@ -25,6 +26,8 @@ port 8100, reachable only on the internal compose network. Uses the shared
   context (created on first use), so cookies from a manual login in the noVNC view
   are kept. `409` if the `job_id` is already known; `422` for an unsafe `job_id`
   (allowed: `[A-Za-z0-9_-]{1,64}`).
+- `POST /verify_locators` takes a `contracts.VerifyLocatorsRequest` (`vfy_` job id) and writes a
+  `contracts.LocatorCheckResult` to `out/{job_id}/result.json`, then `DONE`.
 - `POST /close` takes `contracts.CloseRequest` and returns `{"session_id", "closed"}`.
 - `GET /events?job_id=...` streams `contracts.SseEvent` envelopes
   (`job_queued`, `job_progress` with steps `load`, `extract`, `locators`,

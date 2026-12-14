@@ -23,6 +23,13 @@ class PlanJob(Model):
     confidence: float | None = None
 
 
+class UnrenderableCheck(Model):
+    """A check code can't turn into code without more detail (code_render.unrenderable)."""
+
+    tc_id: str
+    path: str = Field(description='e.g. "expected[0]"')
+
+
 class TestPlanVersion(Model):
     """One stored version of a test plan (the version envelope with typed content)."""
 
@@ -38,6 +45,8 @@ class TestPlanVersion(Model):
     restored_from: int | None = None
     content_sha256: str
     content: TestPlanContent
+    approved: bool = Field(description="A G1 approval exists for exactly this version and hash")
+    unrenderable: list[UnrenderableCheck] = Field(description="Checks to clarify before code can be generated")
 
 
 class TestPlanEditResult(TestPlanVersion):

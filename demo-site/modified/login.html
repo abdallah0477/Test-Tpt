@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Student portal</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font: 16px system-ui, sans-serif; max-width: 22rem; margin: 3rem auto; padding: 0 1rem; }
+  label { display: block; margin-bottom: .75rem; }
+  input[type="text"], input[type="password"] { display: block; width: 100%; box-sizing: border-box; padding: .4rem; }
+  button { display: block; margin: 1rem 0; padding: .5rem 1rem; }
+  #error { color: #b00020; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Student portal</h1>
+  <form id="login">
+    <label for="username">Username</label>
+    <input id="username" type="text" autocomplete="off">
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="off">
+    <label><input type="checkbox" id="remember-device"> Remember me on this device</label>
+    <label><input type="checkbox" id="remember-30"> Remember me for 30 days</label>
+    <button type="submit" id="login-btn" data-testid="signin-submit">Log in</button>
+    <p id="error" role="alert"></p>
+  </form>
+</main>
+<script>
+  document.getElementById('login').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var ok = document.getElementById('username').value === 'student'
+      && document.getElementById('password').value === 'Password123';
+    if (ok) {
+      location.assign('success.html');
+    } else {
+      document.getElementById('error').textContent = 'Invalid username or password.';
+    }
+  });
+</script>
+</body>
+</html>

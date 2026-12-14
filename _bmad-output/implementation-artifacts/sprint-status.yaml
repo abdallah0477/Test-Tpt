@@ -96,9 +96,9 @@ development_status:
   7-5-run-and-results-panel-in-the-ui: done
   epic-7-retrospective: optional
 
-  epic-8: backlog
-  8-1-local-demo-site-with-an-original-and-a-modified-version: backlog
-  8-2-rescan-and-compare-the-fingerprints: backlog
+  epic-8: in-progress
+  8-1-local-demo-site-with-an-original-and-a-modified-version: done
+  8-2-rescan-and-compare-the-fingerprints: done
   8-3-explain-each-proposed-match: backlog
   8-4-ask-the-tester-about-ambiguous-matches: backlog
   8-5-approve-a-repair-and-apply-it-g5: backlog

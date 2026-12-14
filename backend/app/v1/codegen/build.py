@@ -19,7 +19,6 @@ from contracts import (
     Finding,
     FindingRef,
     Inspection,
-    LocatorCandidate,
     Member,
     PageObject,
     TestCodeContent,
@@ -28,6 +27,7 @@ from contracts import (
 
 from app.utils.code_render import MAX_IDENTIFIER, identifier, slug
 from app.utils.errors import ApiError
+from app.utils.locator_choice import best_candidate
 
 
 def finding_kind(finding: Finding) -> str:
@@ -63,15 +63,6 @@ def member_text(finding: Finding) -> str:
     if base == kind or base.endswith(f"_{kind}"):
         return base
     return f"{base[: MAX_IDENTIFIER - len(kind) - 1].rstrip('_')}_{kind}"
-
-
-def best_candidate(finding: Finding) -> tuple[LocatorCandidate, bool]:
-    """(candidate, unique): best-ranked with match_count == 1, else rank 1 and unique=False."""
-    ranked = sorted(finding.locators, key=lambda c: c.rank)
-    for candidate in ranked:
-        if candidate.match_count == 1:
-            return candidate, True
-    return ranked[0], False
 
 
 def page_names(url: str) -> tuple[str, str]:

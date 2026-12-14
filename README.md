@@ -15,6 +15,7 @@ The assistant inspects a web page in a visible, isolated browser and lists every
 | Web UI (React + TypeScript, Vite) | Docker `frontend` | http://127.0.0.1:5173 |
 | Backend API (FastAPI) | Docker `backend` | http://127.0.0.1:8000 |
 | Runner (Playwright + Chromium, hardened) | Docker `runner` | API internal only; live view http://127.0.0.1:6080 |
+| Demo site (static pages to test against) | Docker `demo-site` | http://127.0.0.1:8090 |
 | Model `qwen3:4b-instruct-2507-q4_K_M` | **Ollama, natively on the host** (so it can use the GPU) | port 11434 |
 
 All published ports bind to `127.0.0.1` only. No paid APIs are used.
@@ -91,6 +92,8 @@ Ready when:
 
 If a page needs a login, sign in by hand in the live browser view, then click **Re-inspect**. The system never asks for or stores credentials.
 
+**Demo site:** a made-up login page in two versions, for trying the assistant on a page that changes. Inspect `http://demo-site:8090/original/login.html` or `http://demo-site:8090/modified/login.html` (in your own browser, use `127.0.0.1:8090` with the same paths). The demo account and the differences are in [`demo-site/README.md`](demo-site/README.md).
+
 **Inspecting a page served from your own machine:** the browser runs inside a container, so `127.0.0.1` there is the container itself. Serve the page on the Docker bridge and use `host.docker.internal`, for example with the bundled test pages:
 
 ```sh
@@ -110,7 +113,7 @@ then inspect `http://host.docker.internal:8088/signup.html`.
 | First summary is slow | First-call warm-up: the model is loaded into VRAM on first use (a few seconds, longer on the very first load from disk). The backend warms it at startup and keeps it loaded for 30 min. Later calls take about 4 s on average (see `docs/resources.md`). |
 | Inspection says **Page unreachable** for a local page | The URL points at `127.0.0.1`/`localhost`. Use `host.docker.internal` and serve on the bridge address (see above). |
 | Live view is blank | Wait until the `runner` container is healthy (`docker compose ps`), then reload; the view connects to `127.0.0.1:6080`. |
-| Port already in use | Something else uses 5173, 8000 or 6080. Stop it, or change the host side of the port in `docker-compose.yml`. |
+| Port already in use | Something else uses 5173, 8000, 6080 or 8090. Stop it, or change the host side of the port in `docker-compose.yml`. |
 | `data/` files owned by another user (Linux) | Set `HOST_UID` / `HOST_GID` in `.env` to your `id -u` / `id -g`. |
 
 ## Development (optional)
@@ -131,6 +134,7 @@ The model benchmark (`backend/scripts/benchmark.py`) rewrites the results sectio
 backend/    FastAPI app: v1/<feature>/ folders, utils/ (model_client, agent_loop, store, gates, …)
 runner/     isolated Playwright Runner (see runner/README.md)
 frontend/   React + TypeScript UI
+demo-site/  static login pages in two versions to test against (see demo-site/README.md)
 contracts/  shared data shapes used by backend and Runner; frontend types are generated from them
 config.toml all tunables and the model configuration (no secrets)
 data/       stored Sessions, Inspections and model call records (gitignored)

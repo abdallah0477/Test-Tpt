@@ -979,3 +979,5 @@ As a grader, I want saved examples of real output, so that I can check the work 
 As the team, we want a demo script for the brief's required sequence, so that nothing is missed in the discussion. It covers inspect, approve test cases, review code, approve execution, results, feedback, revise and rerun, rescan, locator repair and rerun, the ambiguous change, a version difference and a restore, plus the creative bonus: what it is, the problem it solves and how to see it work. Every step is rehearsed on a clean setup, and also tried on a site we didn't build, because the discussion uses a different site. A short recording of the end-to-end run is saved for the submission.
 
 **Build order:** 10.1 → 10.2 → 10.3.
+
+**Cleanup, left for this final phase so nothing changes under unfinished work** (see `deferred-work.md`): change the `gen:types` script so that running it on Windows no longer adds a `frontend: file:../..` dependency to `frontend/tools/typegen`, then check that type generation still works.

@@ -1,8 +1,8 @@
 """Stored and boundary models shared by the backend and the Runner (AD-3).
 
 Phase 1 models plus the version envelope (AD-5), and the Phase 2 content models
-as they are built: TestPlanContent (Story 5.1), TestCodeContent (Story 6.1). RunResult is in
-runner_api.py (Story 7.1); Repair follows.
+as they are built: TestPlanContent (Story 5.1), TestCodeContent (Story 6.1), RepairContent
+(Story 8.2). RunResult is in runner_api.py (Story 7.1).
 """
 
 from datetime import UTC, datetime
@@ -730,6 +730,107 @@ class ValidationRecord(Model):
         if self.passed != (not self.problems):
             raise ValueError("passed must be true exactly when there are no problems")
         return self
+
+
+# ---------------------------------------------------------------- repairs (Epic 8, Story 8.2)
+#
+# `content` of a repair version: what comparing one code version with new Inspections of its pages
+# found. Only code fills it (v1/maintenance); scores come from one scoring function (AD-11).
+
+
+class MemberStatus(StrEnum):
+    unchanged = "unchanged"  # the member's locator still finds the matched element
+    changed = "changed"  # one clear match, which needs another locator
+    ambiguous = "ambiguous"  # the tester has to decide
+    missing = "missing"  # nothing on the new page can be it
+
+
+class RepairLocator(Model):
+    """A locator identity (strategy, args); `expr` is display-only text."""
+
+    strategy: LocatorStrategy
+    args: dict[str, LocatorArgValue]
+    expr: str = ""
+
+    @model_validator(mode="after")
+    def _render_expr(self) -> "RepairLocator":
+        check_args(self.strategy.value, self.args)
+        self.expr = render_locator(self)
+        return self
+
+
+class FieldDifference(Model):
+    """One compared fingerprint field whose old and new values are not equal."""
+
+    field: Literal["accessible_name", "label", "id", "data_testid", "name", "type", "container"]
+    old: str | None = None
+    new: str | None = None
+
+
+class RepairCandidate(Model):
+    """One element of the new page that could be the member's element."""
+
+    finding: FindingRef
+    score: float = Field(ge=0, le=1)
+    differences: list[FieldDifference] = Field(default_factory=list)
+    locator: LocatorCandidate | None = Field(default=None, description="Its best unique locator; null when none")
+
+
+class RepairChoice(Model):
+    """The element a member now points at, with the locator to use for it."""
+
+    finding: FindingRef
+    locator: RepairLocator
+
+
+class RepairMember(Model):
+    name: str
+    page: str = Field(description="class_name of the member's page object")
+    status: MemberStatus
+    old_finding: FindingRef
+    old_locator: RepairLocator
+    candidates: list[RepairCandidate] = Field(default_factory=list, description="Highest score first")
+    chosen: RepairChoice | None = None
+    affected: list[str] = Field(default_factory=list, description="tc_id of every case that uses the member")
+
+    @model_validator(mode="after")
+    def _chosen(self) -> "RepairMember":
+        if (self.chosen is not None) != (self.status in (MemberStatus.unchanged, MemberStatus.changed)):
+            raise ValueError("chosen is set exactly for unchanged and changed members")
+        return self
+
+
+class RepairPage(Model):
+    """One page object's Inspection and the new Inspection it was compared with."""
+
+    class_name: str
+    source_inspection_id: str
+    inspection_id: str
+    old_url: str
+    new_url: str
+
+
+class RepairFlag(Model):
+    """A case whose `goto` or `url_contains` value refers to a page address that moved."""
+
+    tc_id: str = Field(pattern=r"^tc_\d+$")
+    kind: Literal["goto", "url_contains"]
+    value: str
+    old_url: str
+    new_url: str
+
+
+class RepairContent(Model):
+    """`content` of a repair version."""
+
+    code_id: str
+    code_version: int = Field(ge=1)
+    pages: list[RepairPage] = Field(min_length=1)
+    members: list[RepairMember] = Field(default_factory=list)
+    new_elements: list[FindingRef] = Field(
+        default_factory=list, description="Elements of the new pages that are no member's candidate"
+    )
+    flags: list[RepairFlag] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------- model usage & assistant

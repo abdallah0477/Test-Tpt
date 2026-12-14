@@ -29,6 +29,7 @@ from app.v1.execution import runs as execution_runs
 from app.v1.execution.routes import router as execution_router
 from app.v1.inspection import jobs as inspection_jobs
 from app.v1.inspection.routes import router as inspection_router
+from app.v1.maintenance.routes import router as maintenance_router
 from app.v1.session.routes import router as session_router
 from app.v1.test_design.routes import router as test_design_router
 from app.v1.usage.routes import router as usage_router
@@ -134,6 +135,7 @@ app.include_router(usage_router)
 app.include_router(test_design_router)
 app.include_router(codegen_router)
 app.include_router(execution_router)
+app.include_router(maintenance_router)
 
 
 # ---------------------------------------------------------------- OpenAPI

@@ -1,12 +1,16 @@
 // TanStack Query hooks and URL helpers for /api/v1/inspection.
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ApiRequestError, apiGet, apiPost, apiUrl } from './client'
-import type { Inspection, StartInspectionRequest, StartedJob } from './types'
+import type { BlockedOrigins, Inspection, StartInspectionRequest, StartedJob } from './types'
 
 export const inspectionKeys = {
   one: (inspectionId: string) => ['inspection', inspectionId] as const,
   current: (sessionId: string) => ['inspection', 'current', sessionId] as const,
+  blocked: (sessionId: string) => ['inspection', 'blocked', sessionId] as const,
 }
+
+/** How often the blocked-site list is read: the tester navigates by hand, so nothing else tells the UI. */
+const BLOCKED_POLL_MS = 2000
 
 export function useInspection(inspectionId: string | null) {
   return useQuery({
@@ -48,6 +52,25 @@ export function useReinspect() {
   return useMutation({
     mutationFn: (sessionId: string) => apiPost<StartedJob>('/inspection/reinspect', { session_id: sessionId }),
   })
+}
+
+/** Inspect the Runner browser's newest tab as it is, without loading anything (Story 6.7). */
+export function inspectCurrentPage(sessionId: string): Promise<StartedJob> {
+  return apiPost<StartedJob>('/inspection/inspect-current', { session_id: sessionId })
+}
+
+export function useBlockedOrigins(sessionId: string | null) {
+  return useQuery({
+    queryKey: inspectionKeys.blocked(sessionId ?? ''),
+    queryFn: () => apiGet<BlockedOrigins>(`/inspection/blocked?session_id=${encodeURIComponent(sessionId ?? '')}`),
+    enabled: sessionId !== null,
+    refetchInterval: BLOCKED_POLL_MS,
+    retry: false,
+  })
+}
+
+export function approveOrigin(sessionId: string, origin: string): Promise<BlockedOrigins> {
+  return apiPost<BlockedOrigins>('/inspection/approve-origin', { session_id: sessionId, origin })
 }
 
 export const inspectionUrls = {

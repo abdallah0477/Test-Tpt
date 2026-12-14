@@ -132,6 +132,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/session/{session_id}/pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Page
+         * @description Add a page's Scope at the end of the page list; an Inspection already listed keeps its place.
+         */
+        post: operations["add_page_api_v1_session__session_id__pages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/session/{session_id}/pages/{inspection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Page */
+        delete: operations["remove_page_api_v1_session__session_id__pages__inspection_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session/{session_id}/filters": {
         parameters: {
             query?: never;
@@ -300,6 +337,70 @@ export interface paths {
          * @description Inspect again in the Session's long-lived context, e.g. after a manual login (Story 1.11).
          */
         post: operations["reinspect_api_v1_inspection_reinspect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inspection/inspect-current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inspect Current
+         * @description A new Inspection of the page the Runner browser shows now, without reloading it (Story 6.7).
+         *
+         *     A page of an unapproved origin stores nothing: the job fails with `origin_not_approved`.
+         */
+        post: operations["inspect_current_api_v1_inspection_inspect_current_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inspection/blocked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Blocked Origins
+         * @description Origins the browser was stopped from navigating to; blocked subresources are not listed.
+         */
+        get: operations["blocked_origins_api_v1_inspection_blocked_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inspection/approve-origin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Origin
+         * @description Record G0 for a blocked origin and allow it in the open browser; the tester then navigates again.
+         *
+         *     Returns the origins still blocked.
+         */
+        post: operations["approve_origin_api_v1_inspection_approve_origin_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -560,7 +661,7 @@ export interface paths {
         put?: never;
         /**
          * Create Plan
-         * @description Suggest test cases for the Scope and goal; the validated draft is stored as version 1.
+         * @description Suggest test cases for the page list (or the single Scope) and goal; stored as version 1.
          */
         post: operations["create_plan_api_v1_test_design_plans_post"];
         delete?: never;
@@ -930,6 +1031,16 @@ export interface components {
             /** Content Sha256 */
             content_sha256: string;
         };
+        /** ApproveOriginRequest */
+        ApproveOriginRequest: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Origin
+             * @description One of the origins GET /blocked lists
+             */
+            origin: string;
+        };
         /**
          * ApprovePlanRequest
          * @description Body of POST /plans/{tp_id}/approve: the exact version and hash the tester reviewed.
@@ -1017,6 +1128,16 @@ export interface components {
          * @enum {string}
          */
         Basis: "observed" | "tester_confirmed" | "assumption";
+        /**
+         * BlockedOrigins
+         * @description Origins a top-level page navigation was blocked for; blocked subresources are not listed.
+         */
+        BlockedOrigins: {
+            /** Session Id */
+            session_id: string;
+            /** Origins */
+            origins?: string[];
+        };
         /**
          * CheckKind
          * @description Each check maps to one Playwright assertion when code is rendered (Epic 6).
@@ -1451,6 +1572,11 @@ export interface components {
             status: "ok";
             model: components["schemas"]["ModelStatus"];
         };
+        /** InspectCurrentRequest */
+        InspectCurrentRequest: {
+            /** Session Id */
+            session_id: string;
+        };
         /** Inspection */
         Inspection: {
             /** Inspection Id */
@@ -1803,6 +1929,40 @@ export interface components {
             /** Origin */
             origin: string;
         };
+        /**
+         * PageCheck
+         * @description One page's latest live result for a code version (Story 6.8).
+         */
+        PageCheck: {
+            /** Inspection Id */
+            inspection_id: string;
+            /**
+             * Url
+             * @description The page's address, as the code knows it
+             */
+            url: string;
+            /**
+             * Mode
+             * @description Loaded by address, or the tab the tester had open
+             * @enum {string}
+             */
+            mode: "address" | "current";
+            /** Passed */
+            passed: boolean;
+            /** Problems */
+            problems?: components["schemas"]["ValidationProblem"][];
+            /** Counts */
+            counts?: components["schemas"]["MemberCount"][] | null;
+            /** Final Url */
+            final_url?: string | null;
+            /** Browser Ms */
+            browser_ms?: number | null;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at?: string;
+        };
         /** PageObject */
         PageObject: {
             /** Class Name */
@@ -1813,6 +1973,11 @@ export interface components {
             url: string;
             /** Members */
             members?: components["schemas"]["Member"][];
+            /**
+             * Inspection Id
+             * @description The page's Inspection, set when the code has several pages (Story 6.8)
+             */
+            inspection_id?: string | null;
         };
         /**
          * PlanClarificationTurn
@@ -2082,6 +2247,11 @@ export interface components {
              */
             goals?: components["schemas"]["GoalEntry"][];
             scope?: components["schemas"]["Scope"];
+            /**
+             * Pages
+             * @description One Scope per page of a multi-page plan, in order; the first is the start page (Story 6.7). Empty: `scope` alone is a one-page plan
+             */
+            pages?: components["schemas"]["Scope"][];
             /** @description Active group filters (FR-12) */
             filters?: components["schemas"]["ScopeFilters"];
             /** Confidence */
@@ -2177,7 +2347,8 @@ export interface components {
         };
         /**
          * TestCodeContent
-         * @description `content` of a test_code version (AD-12). One PageObject per Inspection; a plan has one Inspection.
+         * @description `content` of a test_code version (AD-12). One PageObject per Inspection of the plan, the start
+         *     page first; `inspection_id` is the start page's (Story 6.8).
          */
         TestCodeContent: {
             /** Tp Id */
@@ -2246,11 +2417,17 @@ export interface components {
         };
         /**
          * TestPlanContent
-         * @description `content` of a test_plan version (AD-12). Every FindingRef points into `inspection_id`.
+         * @description `content` of a test_plan version (AD-12). Every FindingRef points into one of `inspection_ids`:
+         *     `inspection_id` (the start page) or `more_inspection_ids` (further pages, Story 6.7).
          */
         TestPlanContent: {
             /** Inspection Id */
             inspection_id: string;
+            /**
+             * More Inspection Ids
+             * @description The plan's further pages, in order (Story 6.7)
+             */
+            more_inspection_ids?: string[];
             /** Goal */
             goal?: string | null;
             /** Cases */
@@ -2316,6 +2493,11 @@ export interface components {
             created_at: string;
             /** Inspection Id */
             inspection_id: string;
+            /**
+             * More Inspection Ids
+             * @description The plan's further pages (Story 6.7); absent for a one-page plan
+             */
+            more_inspection_ids?: string[];
             /** Goal */
             goal?: string | null;
             /** Case Count */
@@ -2433,7 +2615,7 @@ export interface components {
             line?: number | null;
             /**
              * Rule
-             * @description static: syntax | allowlist | locator | ruff_unavailable | a ruff code, e.g. F401; live: locator_live | unreachable | timeout | runner_error | gate
+             * @description static: syntax | allowlist | locator | ruff_unavailable | a ruff code, e.g. F401; live: locator_live | unreachable | timeout | runner_error | gate | address | not_checked
              */
             rule: string;
             /** Message */
@@ -2445,8 +2627,9 @@ export interface components {
          * ValidationRecord
          * @description One line of artifacts/test_code/{code}/validation.jsonl, appended by v1/codegen (Stories 6.3, 6.4).
          *
-         *     `passed` is true only with zero problems. `counts`, `final_url` and `browser_ms` belong to
-         *     `live` records; they are null on `static` ones.
+         *     `passed` is true only with zero problems. `counts`, `final_url`, `browser_ms` and `pages` belong to
+         *     `live` records; they are null on `static` ones. A live record is cumulative: `pages` holds every
+         *     checked page's latest result for this content hash, and an unchecked page is a problem.
          */
         ValidationRecord: {
             /** Code Id */
@@ -2478,6 +2661,11 @@ export interface components {
              * @description Runner browser time; never model time
              */
             browser_ms?: number | null;
+            /**
+             * Pages
+             * @description Live records since Story 6.8: each checked page's latest result
+             */
+            pages?: components["schemas"]["PageCheck"][] | null;
         };
         /**
          * VerifyCodeRequest
@@ -2486,6 +2674,11 @@ export interface components {
         VerifyCodeRequest: {
             /** Version */
             version: number;
+            /**
+             * Current Page Of
+             * @description Count only this page's members (its inspection id), on the newest tab as it is (Story 6.8). Null: load every page's address in turn
+             */
+            current_page_of?: string | null;
         };
         /** VerifyJob */
         VerifyJob: {
@@ -2710,6 +2903,77 @@ export interface operations {
                 "application/json": components["schemas"]["ScopeRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_page_api_v1_session__session_id__pages_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScopeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_page_api_v1_session__session_id__pages__inspection_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
+            path: {
+                session_id: string;
+                inspection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -3027,6 +3291,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InspectionStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inspect_current_api_v1_inspection_inspect_current_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InspectCurrentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    blocked_origins_api_v1_inspection_blocked_get: {
+        parameters: {
+            query: {
+                session_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockedOrigins"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_origin_api_v1_inspection_approve_origin_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveOriginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockedOrigins"];
                 };
             };
             /** @description Validation Error */

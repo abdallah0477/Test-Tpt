@@ -7,25 +7,53 @@ next to it (``screenshot.png``, ``crops/{finding_id}.png``) and writes the
 ``DONE`` marker last. Paths inside the result are relative to ``out/{job_id}/``;
 the backend rewrites them relative to ``data/`` when it imports.
 
+"Inspect current page" (Story 6.7) is an inspection job with ``current_page`` set: nothing is
+loaded, and the result names the page's actual address. Page navigations the Runner blocks are
+read with GET /blocked and allowed with POST /allow_origins.
+
 A locator check (``vfy_`` job id, Story 6.4) follows the same protocol; its
-``result.json`` is a :class:`LocatorCheckResult`.
+``result.json`` is a :class:`LocatorCheckResult`. With ``current_page`` set (Story 6.8) nothing
+is loaded: the locators are counted on the newest tab, and ``final_url`` is its address.
 """
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from contracts.models import Inspection, LocatorArgValue, LocatorStrategy, MemberCount, Model
 
 
 class InspectRequest(Model):
-    """POST /inspect and POST /reinspect body."""
+    """POST /inspect, /reinspect and /inspect_current body."""
 
     job_id: str = Field(description="Backend-allocated ins_ id; also the out/ folder name")
     session_id: str = Field(description="Selects the Session's long-lived inspection context (AD-20)")
-    url: str
+    url: str = Field(default="", description="The page to load; unused (empty) with current_page")
     allowed_origins: list[str] = Field(description="From gates.approved_origins(); others are aborted")
     load_timeout_ms: int = Field(default=30000, ge=1000)
+    current_page: bool = Field(
+        default=False, description="Inspect the newest open tab as it is, without navigating (Story 6.7)"
+    )
+
+    @model_validator(mode="after")
+    def _url(self) -> "InspectRequest":
+        if not self.current_page and not self.url:
+            raise ValueError("url is required unless current_page is set")
+        return self
+
+
+class AllowOriginsRequest(Model):
+    """POST /allow_origins body: replace the open context's allow-list between jobs."""
+
+    session_id: str
+    allowed_origins: list[str] = Field(description="From gates.approved_origins()")
+
+
+class BlockedOrigins(Model):
+    """Origins a top-level page navigation was blocked for; blocked subresources are not listed."""
+
+    session_id: str
+    origins: list[str] = Field(default_factory=list)
 
 
 class LocatorToCheck(Model):
@@ -37,14 +65,23 @@ class LocatorToCheck(Model):
 
 
 class VerifyLocatorsRequest(Model):
-    """POST /verify_locators body: load `url` and count each locator's matches."""
+    """POST /verify_locators body: load `url` (or take the current page) and count each locator's matches."""
 
     job_id: str = Field(description="Backend-allocated vfy_ id; also the out/ folder name")
     session_id: str = Field(description="Selects the Session's long-lived inspection context (AD-20)")
-    url: str
+    url: str = Field(default="", description="The page to load; unused (empty) with current_page")
     allowed_origins: list[str] = Field(description="From gates.approved_origins(); others are aborted")
     locators: list[LocatorToCheck] = Field(default_factory=list)
     load_timeout_ms: int = Field(default=30000, ge=1000)
+    current_page: bool = Field(
+        default=False, description="Count on the newest open tab as it is, without navigating (Story 6.8)"
+    )
+
+    @model_validator(mode="after")
+    def _url(self) -> "VerifyLocatorsRequest":
+        if not self.current_page and not self.url:
+            raise ValueError("url is required unless current_page is set")
+        return self
 
 
 class CloseRequest(Model):
@@ -64,6 +101,9 @@ class InspectionResult(Model):
     """Contents of out/{job_id}/result.json for an inspection job."""
 
     inspection: Inspection
+    current_page: bool = Field(
+        default=False, description="The page was not loaded by the job: the backend checks its origin before storing"
+    )
     login_detected: bool = Field(default=False, description="Heuristic: password field / login redirect seen")
 
 

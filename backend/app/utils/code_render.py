@@ -6,7 +6,9 @@
 
 Page and plan text reach code only through `contracts.py_literal` (docstrings and expect
 messages included, never in `#` comments). Identifiers are built here, never copied from text.
-The rendered files import only `re`, `playwright.sync_api` (Page, expect) and the page module,
+One page class and module per page object; only the start (first) page is opened with `open()`,
+and the test file is named after it. One-page content renders as it did before Story 6.8.
+The rendered files import only `re`, `playwright.sync_api` (Page, expect) and the page modules,
 and use pytest-playwright's `page` fixture: no fixtures or conftest (the Runner owns conftest).
 """
 
@@ -104,7 +106,7 @@ def _message(description: str | None, prefix: str = "") -> str:
     return f", {py_literal(prefix + description)}"
 
 
-def _check(check: CodeCheck, prefix: str = "") -> str:
+def _check(check: CodeCheck, owner: dict[str, str], prefix: str = "") -> str:
     msg = _message(check.description, prefix)
     kind, value = check.check, check.value
     if kind is CheckKind.url_contains:
@@ -119,7 +121,7 @@ def _check(check: CodeCheck, prefix: str = "") -> str:
         if kind is CheckKind.hidden:
             return f"expect(page.get_by_text({py_literal(value)}).filter(visible=True){msg}).to_have_count(0)"
         raise ValueError(f"{kind} needs a member")
-    target = f"p.{check.member}"
+    target = f"{owner[check.member]}.{check.member}"
     if kind in _STATE_ASSERTIONS:
         return f"expect({target}{msg}).{_STATE_ASSERTIONS[kind]}"
     if kind is CheckKind.text_contains:
@@ -131,12 +133,12 @@ def _check(check: CodeCheck, prefix: str = "") -> str:
     raise ValueError(f"unknown check {kind}")
 
 
-def _step(step: CodeStep) -> str:
+def _step(step: CodeStep, owner: dict[str, str]) -> str:
     if step.action is StepAction.goto:
         return f"page.goto({py_literal(step.value)})"
     method = "select_option" if step.action is StepAction.select else step.action.value
     arg = py_literal(step.value) if step.action in _VALUE_STEPS else ""
-    return f"p.{step.member}.{method}({arg})"
+    return f"{owner[step.member]}.{step.member}.{method}({arg})"
 
 
 def _docstring(case: CodeCase) -> str:
@@ -175,15 +177,38 @@ def _render_page(po: PageObject, header: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _render_case(case: CodeCase, po: PageObject) -> list[str]:
-    body = [_docstring(case), f"p = {po.class_name}(page)"]
+def _page_vars(content: TestCodeContent) -> dict[str, str]:
+    """module -> the variable a test case holds that page object in."""
+    pages = content.page_objects
+    return {po.module: "p" if len(pages) == 1 else po.module for po in pages}
+
+
+def _used_pages(case: CodeCase, content: TestCodeContent) -> list[PageObject]:
+    """The page objects a case needs: every page whose members it uses, and the start page when it
+    opens it. One-page code always has its page object."""
+    pages = content.page_objects
+    if len(pages) == 1:
+        return pages
+    used = {x.member for x in (*case.preconditions, *case.steps, *case.expected)}
+    opens = case.steps[0].action is not StepAction.goto
+    return [po for i, po in enumerate(pages) if (i == 0 and opens) or any(m.name in used for m in po.members)]
+
+
+def _render_case(case: CodeCase, content: TestCodeContent) -> list[str]:
+    var = _page_vars(content)
+    owner = {m.name: var[po.module] for po in content.page_objects for m in po.members}
+    body = [_docstring(case)]
+    body += [f"{var[po.module]} = {po.class_name}(page)" for po in _used_pages(case, content)]
     steps = list(case.steps)
     # Preconditions describe the page the test starts on: check them after it is loaded,
-    # i.e. after p.open(), or after step 1 when step 1 is itself a goto.
-    body.append(_step(steps.pop(0)) if steps[0].action is StepAction.goto else "p.open()")
-    body += [_check(c, "precondition: ") for c in case.preconditions]
-    body += [_step(s) for s in steps]
-    body += [_check(c) for c in case.expected]
+    # i.e. after open(), or after step 1 when step 1 is itself a goto.
+    if steps[0].action is StepAction.goto:
+        body.append(_step(steps.pop(0), owner))
+    else:
+        body.append(f"{var[content.page_objects[0].module]}.open()")
+    body += [_check(c, owner, "precondition: ") for c in case.preconditions]
+    body += [_step(s, owner) for s in steps]
+    body += [_check(c, owner) for c in case.expected]
     return [f"def {case.test_name}(page: Page) -> None:", *(f"    {line}" for line in body)]
 
 
@@ -192,24 +217,32 @@ def _uses_re(content: TestCodeContent) -> bool:
     return any(c.check is CheckKind.url_contains for c in checks)
 
 
+def _import_order(po: PageObject) -> list:
+    """Ruff's (natural) order of module names, so the static check accepts the import block."""
+    return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", po.module) if p]
+
+
 def render_code(content: TestCodeContent) -> dict[str, str]:
-    """`pages/<module>.py` and `tests/test_<module>.py`, in that order. Pure and deterministic."""
-    po = content.page_objects[0]
+    """Each `pages/<module>.py`, then `tests/test_<start module>.py`. Pure and deterministic."""
     header = py_literal(
         f"Generated from test plan {content.tp_id} version {content.plan_version}. Do not edit; regenerate instead."
     )
     imports = ["import re", ""] if _uses_re(content) else []
+    used = {po.module for case in content.cases for po in _used_pages(case, content)}
     lines = [
         header,
         "",
         *imports,
         "from playwright.sync_api import Page, expect",
         "",
-        f"from pages.{po.module} import {po.class_name}",
+        *(
+            f"from pages.{po.module} import {po.class_name}"
+            for po in sorted(content.page_objects, key=_import_order)
+            if po.module in used
+        ),
     ]
     for case in content.cases:
-        lines += ["", "", *_render_case(case, po)]
-    return {
-        f"pages/{po.module}.py": _render_page(po, header),
-        f"tests/test_{po.module}.py": "\n".join(lines) + "\n",
-    }
+        lines += ["", "", *_render_case(case, content)]
+    files = {f"pages/{po.module}.py": _render_page(po, header) for po in content.page_objects}
+    files[f"tests/test_{content.page_objects[0].module}.py"] = "\n".join(lines) + "\n"
+    return files

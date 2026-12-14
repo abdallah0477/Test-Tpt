@@ -4,8 +4,13 @@ HTTP (base URL = config runner.url):
     health()                           GET  /health      -> bool
     inspect(session_id, job_id, url)   POST /inspect     -> JobAccepted
     reinspect(session_id, job_id, url) POST /reinspect   -> JobAccepted
+    inspect_current(session_id, job_id) POST /inspect_current -> JobAccepted (no load: the newest tab as it is)
+    blocked_origins(session_id)        GET  /blocked     -> list of origins page navigations were blocked for
+    allow_origins(session_id)          POST /allow_origins (the G0 origins, into the open context)
     verify_locators(session_id, job_id, url, locators)
                                        POST /verify_locators -> JobAccepted
+    verify_current(session_id, job_id, locators)
+                                       POST /verify_locators, current_page (no load: the newest tab as it is)
     close(session_id)                  POST /close
     stream_events(job_id)              GET  /events?job_id=  -> async iterator of contracts SseEvent
 
@@ -25,6 +30,8 @@ from pathlib import Path
 
 import httpx
 from contracts import (
+    AllowOriginsRequest,
+    BlockedOrigins,
     InspectionResult,
     InspectRequest,
     JobAccepted,
@@ -116,6 +123,39 @@ async def reinspect(session_id: str, job_id: str, url: str) -> JobAccepted:
     return await _load("/reinspect", session_id, job_id, url)
 
 
+async def inspect_current(session_id: str, job_id: str) -> JobAccepted:
+    """Inspect the Session browser's newest tab without loading anything; the backend checks the
+    reported address against G0 before storing the result (Story 6.7)."""
+    request = InspectRequest(
+        job_id=job_id,
+        session_id=session_id,
+        allowed_origins=gates.approved_origins(session_id),
+        load_timeout_ms=get_config().inspection.load_timeout_ms,
+        current_page=True,
+    )
+    response = await _post("/inspect_current", request.model_dump(mode="json"))
+    return _accepted("/inspect_current", response)
+
+
+async def blocked_origins(session_id: str) -> list[str]:
+    try:
+        async with _client() as client:
+            response = await client.get("/blocked", params={"session_id": session_id})
+    except httpx.TransportError as exc:
+        raise RunnerUnavailableError(str(exc) or type(exc).__name__) from exc
+    if response.status_code >= 400:
+        raise RunnerError(f"Runner answered /blocked with HTTP {response.status_code}", response.status_code)
+    try:
+        return BlockedOrigins.model_validate(response.json()).origins
+    except (ValueError, ValidationError) as exc:
+        raise RunnerError("Runner answered /blocked with an invalid body") from exc
+
+
+async def allow_origins(session_id: str) -> None:
+    request = AllowOriginsRequest(session_id=session_id, allowed_origins=gates.approved_origins(session_id))
+    await _post("/allow_origins", request.model_dump(mode="json"))
+
+
 async def verify_locators(session_id: str, job_id: str, url: str, locators: list[LocatorToCheck]) -> JobAccepted:
     """Count each locator on the live page, in the Session's inspection context (Story 6.4)."""
     gates.require("runner.load_url", session_id, url)
@@ -126,6 +166,21 @@ async def verify_locators(session_id: str, job_id: str, url: str, locators: list
         allowed_origins=gates.approved_origins(session_id),
         locators=locators,
         load_timeout_ms=get_config().inspection.load_timeout_ms,
+    )
+    response = await _post("/verify_locators", request.model_dump(mode="json"))
+    return _accepted("/verify_locators", response)
+
+
+async def verify_current(session_id: str, job_id: str, locators: list[LocatorToCheck]) -> JobAccepted:
+    """Count each locator on the newest tab without loading anything; the backend checks the reported
+    address before recording the counts (Story 6.8)."""
+    request = VerifyLocatorsRequest(
+        job_id=job_id,
+        session_id=session_id,
+        allowed_origins=gates.approved_origins(session_id),
+        locators=locators,
+        load_timeout_ms=get_config().inspection.load_timeout_ms,
+        current_page=True,
     )
     response = await _post("/verify_locators", request.model_dump(mode="json"))
     return _accepted("/verify_locators", response)

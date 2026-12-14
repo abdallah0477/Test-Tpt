@@ -6,6 +6,10 @@ the visible browser is still there for /reinspect.
 
 Every context gets a route on "**/*" that aborts requests whose origin is not in
 the session's allowed origins (AD-15). The allowed list is replaced by each job.
+
+The browser stays usable by hand between jobs (Story 6.7). Playwright's sync API runs
+route handlers only while the thread is inside a Playwright call, so an idle worker keeps
+waiting inside one (`_pump`); without that a clicked link would hang until the next job.
 """
 
 import logging
@@ -18,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from contracts import (
+    AllowOriginsRequest,
     DoneData,
     ErrorBody,
     FailedData,
@@ -35,20 +40,24 @@ from contracts import (
     VerifyLocatorsRequest,
     utc_now,
 )
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 from app import exchange
 from app.config import Settings
 from app.events import EventBus
-from app.inspect_page import Emit, JobDeadline, SessionState, inspect, origin_of
+from app.inspect_page import Emit, JobDeadline, SessionState, inspect, inspect_current, origin_of
 from app.verify_page import verify_page
 
 log = logging.getLogger("runner")
 
+IDLE_PUMP_MS = 50  # how long one idle wait lasts; a queued job starts at most this much later
+UNQUEUED = ("close", "allow")  # jobs without a job_id: not counted as waiting
+
 
 @dataclass
 class Job:
-    kind: str  # "inspect", "reinspect", "verify" or "close"
+    kind: str  # "inspect", "reinspect", "current", "verify", "allow" or "close"
     request: Any
     future: Future = field(default_factory=Future)
 
@@ -69,6 +78,8 @@ class Worker:
         self._thread = threading.Thread(target=self._run, name="runner-worker", daemon=True)
         self._browser: Any = None
         self._contexts: dict[str, SessionContext] = {}
+        self._busy = False
+        self._dialogs: list[Any] = []  # dialogs the tester has in front of them
 
     # ---------------------------------------------------------------- called from the API
 
@@ -98,6 +109,18 @@ class Worker:
         self._queue.put(job)
         return job.future
 
+    def submit_allow(self, request: AllowOriginsRequest) -> Future:
+        job = Job("allow", request)
+        self._queue.put(job)
+        return job.future
+
+    def blocked_origins(self, session_id: str) -> list[str]:
+        """Origins page navigations were blocked for and that are still not allowed, oldest first."""
+        session = self._contexts.get(session_id)
+        if session is None:
+            return []
+        return [o for o in list(session.state.blocked_pages) if o not in session.state.allowed]
+
     def session_ids(self) -> list[str]:
         return sorted(self._contexts)
 
@@ -107,12 +130,16 @@ class Worker:
         with sync_playwright() as playwright:
             self._playwright = playwright
             while True:
-                job = self._queue.get()
+                job = self._next_job()
                 if job is None:
                     break
+                self._busy = True
+                self._dismiss_dialogs()  # an open dialog would block every call on its page
                 try:
                     if job.kind == "close":
                         job.future.set_result(self._close(job.request))
+                    elif job.kind == "allow":
+                        job.future.set_result(self._allow(job.request))
                     elif job.kind == "verify":
                         self._verify_job(job)
                         job.future.set_result(True)
@@ -123,13 +150,50 @@ class Worker:
                     log.exception("job failed")
                     job.future.set_exception(error)
                 finally:
-                    if job.kind != "close":
+                    self._busy = False
+                    if job.kind not in UNQUEUED:
                         with self._lock:
                             self._waiting.remove(job.request.job_id)
             for session in list(self._contexts.values()):
                 _quietly(session.context.close)
             if self._browser is not None:
                 _quietly(self._browser.close)
+
+    def _next_job(self) -> Job | None:
+        while True:
+            try:
+                return self._queue.get_nowait()
+            except queue.Empty:
+                if not self._pump():
+                    try:
+                        return self._queue.get(timeout=IDLE_PUMP_MS / 1000)
+                    except queue.Empty:
+                        pass
+
+    def _pump(self) -> bool:
+        """Serve the browser's events (route handlers above all) for a moment; False with no open page."""
+        for session in list(self._contexts.values()):
+            try:
+                pages = session.context.pages
+                if pages:
+                    pages[-1].wait_for_timeout(IDLE_PUMP_MS)
+                    return True
+            except PlaywrightError:
+                continue  # the tab or browser was closed by hand while waiting
+        return False
+
+    def _on_dialog(self, dialog: Any) -> None:
+        """During a job dialogs are dismissed, as Playwright does by default; between jobs they
+        are the tester's to answer."""
+        if self._busy:
+            _quietly(dialog.dismiss)
+        else:
+            self._dialogs.append(dialog)
+
+    def _dismiss_dialogs(self) -> None:
+        for dialog in self._dialogs:
+            _quietly(dialog.dismiss)  # fails harmlessly for a dialog already answered
+        self._dialogs.clear()
 
     def _ensure_browser(self) -> Any:
         if self._browser is None or not self._browser.is_connected():
@@ -165,6 +229,8 @@ class Worker:
                 route.continue_()
             else:
                 state.blocked.append(origin)
+                if _is_page_navigation(request):
+                    state.blocked_pages[origin] = None
                 route.abort("blockedbyclient")
 
         def guard_socket(ws: Any) -> None:
@@ -176,6 +242,7 @@ class Worker:
 
         context.route("**/*", guard)
         context.route_web_socket("**/*", guard_socket)
+        context.on("dialog", self._on_dialog)
         context.set_default_timeout(15000)
         session = SessionContext(context, state)
         self._contexts[session_id] = session
@@ -188,6 +255,64 @@ class Worker:
         _quietly(session.context.close)
         return True
 
+    def _allow(self, request: AllowOriginsRequest) -> bool:
+        """Take newly approved origins into the open context, without any job loading a page."""
+        session = self._contexts.get(request.session_id)
+        if session is None:
+            return False
+        session.state.allowed = {o for o in (origin_of(x) for x in request.allowed_origins) if o}
+        for origin in session.state.allowed:
+            session.state.blocked_pages.pop(origin, None)
+        return True
+
+    def _current_page(self, request: InspectRequest, out_dir: Path, emit: Emit) -> InspectionResult:
+        """Inspect the newest open tab of the Session's browser; nothing is created or loaded."""
+        session = self._contexts.get(request.session_id)
+        pages = session.context.pages if session is not None and self._browser.is_connected() else []
+        if not pages:
+            return InspectionResult(
+                inspection=Inspection(
+                    inspection_id=request.job_id,
+                    session_id=request.session_id,
+                    requested_url="",
+                    captured_at=utc_now(),
+                    status=InspectionStatus.unreachable,
+                    reason="No page is open in this session's browser. Inspect a URL first.",
+                ),
+                current_page=True,
+            )
+        session.state.allowed = {o for o in (origin_of(x) for x in request.allowed_origins) if o}
+        return inspect_current(
+            pages[-1],
+            job_id=request.job_id,
+            session_id=request.session_id,
+            load_timeout_ms=request.load_timeout_ms,
+            out_dir=out_dir,
+            state=session.state,
+            emit=emit,
+            deadline=JobDeadline(self.settings.job_timeout_ms),
+            max_crops=self.settings.max_crops,
+        )
+
+    def _load_and_inspect(self, job: Job, out_dir: Path, emit: Emit) -> InspectionResult:
+        request: InspectRequest = job.request
+        session, reused = self._session(request.session_id, request.allowed_origins)
+        if job.kind == "reinspect":
+            emit("load", "Reusing the session's browser" if reused else "No earlier browser; starting a new one")
+        page = session.context.pages[0] if session.context.pages else session.context.new_page()
+        return inspect(
+            page,
+            job_id=request.job_id,
+            session_id=request.session_id,
+            url=request.url,
+            load_timeout_ms=request.load_timeout_ms,
+            out_dir=out_dir,
+            state=session.state,
+            emit=emit,
+            deadline=JobDeadline(self.settings.job_timeout_ms),
+            max_crops=self.settings.max_crops,
+        )
+
     def _inspect_job(self, job: Job) -> None:
         request: InspectRequest = job.request
         job_id = request.job_id
@@ -196,22 +321,10 @@ class Worker:
 
         log.info("job started", extra={"job_id": job_id, "session_id": request.session_id})
         try:
-            session, reused = self._session(request.session_id, request.allowed_origins)
-            if job.kind == "reinspect":
-                emit("load", "Reusing the session's browser" if reused else "No earlier browser; starting a new one")
-            page = session.context.pages[0] if session.context.pages else session.context.new_page()
-            result = inspect(
-                page,
-                job_id=job_id,
-                session_id=request.session_id,
-                url=request.url,
-                load_timeout_ms=request.load_timeout_ms,
-                out_dir=out_dir,
-                state=session.state,
-                emit=emit,
-                deadline=JobDeadline(self.settings.job_timeout_ms),
-                max_crops=self.settings.max_crops,
-            )
+            if job.kind == "current":
+                result = self._current_page(request, out_dir, emit)
+            else:
+                result = self._load_and_inspect(job, out_dir, emit)
         except Exception as error:
             log.exception("inspection crashed", extra={"job_id": job_id})
             # Still write a result and DONE so the backend never waits for nothing.
@@ -223,7 +336,8 @@ class Worker:
                     captured_at=utc_now(),
                     status=InspectionStatus.unreachable,
                     reason=f"The Runner failed while inspecting ({type(error).__name__}). Retry the inspection.",
-                )
+                ),
+                current_page=job.kind == "current",
             )
             exchange.write_json(out_dir / "result.json", result)
             exchange.write_done(out_dir)
@@ -251,19 +365,7 @@ class Worker:
 
         log.info("job started", extra={"job_id": job_id, "session_id": request.session_id})
         try:
-            session, _ = self._session(request.session_id, request.allowed_origins)
-            page = session.context.pages[0] if session.context.pages else session.context.new_page()
-            result = verify_page(
-                page,
-                job_id=job_id,
-                session_id=request.session_id,
-                url=request.url,
-                to_check=request.locators,
-                load_timeout_ms=request.load_timeout_ms,
-                state=session.state,
-                emit=self._emitter(job_id),
-                deadline=JobDeadline(self.settings.job_timeout_ms),
-            )
+            result = self._verify(request)
         except Exception as error:
             log.exception("locator check crashed", extra={"job_id": job_id})
             crash = error
@@ -287,6 +389,37 @@ class Worker:
             JobDoneEvent(job_id=job_id, step="done", data=DoneData(result_kind="locator_check", result_id=job_id))
         )
 
+    def _verify(self, request: VerifyLocatorsRequest) -> LocatorCheckResult:
+        """Count on the loaded address, or (current_page) on the newest open tab, creating and loading nothing."""
+        if request.current_page:
+            session = self._contexts.get(request.session_id)
+            pages = session.context.pages if session is not None and self._browser.is_connected() else []
+            if not pages:
+                return LocatorCheckResult(
+                    job_id=request.job_id,
+                    session_id=request.session_id,
+                    browser_ms=0,
+                    status="unreachable",
+                    reason="No page is open in this session's browser. Inspect a URL first.",
+                )
+            session.state.allowed = {o for o in (origin_of(x) for x in request.allowed_origins) if o}
+            page = pages[-1]
+        else:
+            session, _ = self._session(request.session_id, request.allowed_origins)
+            page = session.context.pages[0] if session.context.pages else session.context.new_page()
+        return verify_page(
+            page,
+            job_id=request.job_id,
+            session_id=request.session_id,
+            url=request.url,
+            to_check=request.locators,
+            load_timeout_ms=request.load_timeout_ms,
+            state=session.state,
+            emit=self._emitter(request.job_id),
+            deadline=JobDeadline(self.settings.job_timeout_ms),
+            current_page=request.current_page,
+        )
+
     def _fresh_out_dir(self, job_id: str) -> Path:
         out_dir = exchange.job_dir(self.settings.exchange_dir, job_id)
         if out_dir.exists():
@@ -299,6 +432,16 @@ class Worker:
             self.bus.publish(JobProgressEvent(job_id=job_id, step=step, data=ProgressData(message=message)))
 
         return emit
+
+
+def _is_page_navigation(request: Any) -> bool:
+    """A tab navigating, as opposed to a subresource or a frame inside a page."""
+    if not request.is_navigation_request():
+        return False
+    try:
+        return request.frame.parent_frame is None
+    except PlaywrightError:
+        return True  # a new tab's first navigation has no frame yet
 
 
 def _quietly(fn: Any) -> None:

@@ -3,7 +3,11 @@
     GET  /health            {"status": "ok", ...}
     POST /inspect           InspectRequest -> JobAccepted (202)
     POST /reinspect         InspectRequest -> JobAccepted (202); reuses the session's browser context
-    POST /verify_locators   VerifyLocatorsRequest -> JobAccepted (202); counts locators (Story 6.4)
+    POST /inspect_current   InspectRequest (current_page) -> JobAccepted; the newest tab, not navigated (Story 6.7)
+    GET  /blocked?session_id=  -> BlockedOrigins (page navigations blocked for unapproved origins)
+    POST /allow_origins     AllowOriginsRequest -> {"session_id", "applied"}
+    POST /verify_locators   VerifyLocatorsRequest -> JobAccepted (202); counts locators (Story 6.4),
+                            on the newest tab without navigating when current_page is set (Story 6.8)
     POST /close             CloseRequest -> {"session_id", "closed"}
     GET  /events?job_id=    SSE stream of contracts SseEvent envelopes
 
@@ -13,7 +17,14 @@ Start it with: uvicorn app.api:app --port 8100 --workers 1
 import asyncio
 from contextlib import asynccontextmanager
 
-from contracts import CloseRequest, InspectRequest, JobAccepted, VerifyLocatorsRequest
+from contracts import (
+    AllowOriginsRequest,
+    BlockedOrigins,
+    CloseRequest,
+    InspectRequest,
+    JobAccepted,
+    VerifyLocatorsRequest,
+)
 from fastapi import FastAPI, HTTPException
 from sse_starlette import EventSourceResponse
 
@@ -68,6 +79,24 @@ def inspect(request: InspectRequest) -> JobAccepted:
 @app.post("/reinspect", status_code=202)
 def reinspect(request: InspectRequest) -> JobAccepted:
     return _accept("reinspect", request)
+
+
+@app.post("/inspect_current", status_code=202)
+def inspect_current(request: InspectRequest) -> JobAccepted:
+    if not request.current_page:
+        raise HTTPException(422, "current_page must be true")
+    return _accept("current", request)
+
+
+@app.get("/blocked")
+def blocked(session_id: str) -> BlockedOrigins:
+    return BlockedOrigins(session_id=session_id, origins=app.state.worker.blocked_origins(session_id))
+
+
+@app.post("/allow_origins")
+def allow_origins(request: AllowOriginsRequest) -> dict:
+    applied = app.state.worker.submit_allow(request).result(timeout=CLOSE_WAIT_S)  # waits behind queued jobs
+    return {"session_id": request.session_id, "applied": applied}
 
 
 @app.post("/verify_locators", status_code=202)

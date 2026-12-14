@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import { errorMessage } from './api/client'
 import { useInspection } from './api/inspection'
-import { InspectionWorkspace } from './features/inspection/InspectionWorkspace'
+import { CurrentPageBar } from './features/inspection/CurrentPageBar'
+import { InspectionWorkspace, type OpenTarget } from './features/inspection/InspectionWorkspace'
 import { JobProgress } from './features/inspection/JobProgress'
 import { UrlBar } from './features/inspection/UrlBar'
 import { useInspectionFlow } from './features/inspection/useInspectionFlow'
@@ -55,10 +57,17 @@ export default function App() {
   const flow = useInspectionFlow()
   const inspection = useInspection(flow.shownId)
   const editing = useSessionEditing(flow.sessionId)
+  // What to show on the page being opened from a link: the Finding, and the test plan it came from.
+  const [target, setTarget] = useState<OpenTarget | null>(null)
+
+  function openInspection(inspectionId: string, next: Omit<OpenTarget, 'inspectionId'> = {}) {
+    setTarget({ ...next, inspectionId })
+    flow.open(inspectionId)
+  }
 
   const history = (
     <>
-      <InspectionHistory sessionId={flow.sessionId} activeId={flow.shownId} onOpen={flow.open} />
+      <InspectionHistory sessionId={flow.sessionId} activeId={flow.shownId} onOpen={(id) => openInspection(id)} />
       <UsagePanel sessionId={flow.sessionId} />
     </>
   )
@@ -81,6 +90,9 @@ export default function App() {
 
       <main className="app-main">
         <BrowserView />
+        {flow.sessionId !== null && flow.shownId !== null && (
+          <CurrentPageBar sessionId={flow.sessionId} busy={flow.busy} onInspect={flow.inspectCurrent} />
+        )}
 
         {flow.job && (
           <div className="job-area">
@@ -94,7 +106,11 @@ export default function App() {
                   {flow.jobEvents.failure.message} ({flow.jobEvents.failure.code})
                 </p>
                 <div className="banner-actions">
-                  <button type="button" className="btn" onClick={() => flow.retry(flow.job!.inspection_id)}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => (flow.currentPageJob ? flow.inspectCurrent() : flow.retry(flow.job!.inspection_id))}
+                  >
                     Retry
                   </button>
                 </div>
@@ -123,6 +139,8 @@ export default function App() {
               onReinspect={flow.reinspect}
               editing={editing}
               side={history}
+              target={target?.inspectionId === inspection.data.inspection_id ? target : null}
+              onOpenInspection={openInspection}
             />
           ) : (
             <>

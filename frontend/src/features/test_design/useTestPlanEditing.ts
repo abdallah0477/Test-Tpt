@@ -65,7 +65,10 @@ export function openUnrenderableCount(plan: TestPlanVersion, turns: PlanClarific
 
 export function useTestPlanEditing(tpId: string | null) {
   const queryClient = useQueryClient()
-  const [viewedVersion, setViewedVersion] = useState<number | null>(null) // null = follow the latest version
+  // The version picked for one plan; null (or a pick made on another plan) follows the latest version.
+  const [picked, setPicked] = useState<{ tpId: string | null; version: number } | null>(null)
+  const viewedVersion = picked !== null && picked.tpId === tpId ? picked.version : null
+  const setViewedVersion = (version: number | null) => setPicked(version === null ? null : { tpId, version })
   const [message, setMessage] = useState<string | null>(null)
   const [approval, setApproval] = useState<Approval | null>(null)
 

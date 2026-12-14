@@ -2,6 +2,10 @@
 
 inspections/{ins}/inspection.json is written once, at a terminal status, after
 its screenshot and crops (AD-4, AD-5). Its presence means "imported".
+
+An "inspect current page" job (Story 6.7) loads nothing, so its origin is checked against
+G0 when the result comes back: an unapproved or unreadable page stores nothing and the job
+fails with the reason.
 """
 
 import asyncio
@@ -29,6 +33,7 @@ from pydantic import ValidationError
 
 from app.utils import gates, runner_client, store
 from app.utils.config import get_config
+from app.utils.errors import ApiError
 from app.v1.inspection.schemas import InspectionStarted
 
 log = logging.getLogger("app.inspection")
@@ -41,8 +46,17 @@ class Job:
     job_id: str
     session_id: str
     url: str
+    current_page: bool = False  # url is unknown until the result, and a failure stores nothing
     done: asyncio.Event = field(default_factory=asyncio.Event)
     error: ErrorBody | None = None
+
+
+class NotStoredError(Exception):
+    """A current-page result that must not become an Inspection."""
+
+    def __init__(self, error: ErrorBody):
+        super().__init__(error.message)
+        self.error = error
 
 
 _jobs: dict[str, Job] = {}
@@ -102,17 +116,32 @@ async def start(session_id: str, url: str, *, reinspect: bool = False) -> Inspec
             job_id=job.job_id,
             inspection_status=inspection.status,
         )
-    log.info("inspection job accepted", extra=extra)
+    return _watched(job, accepted.queue_position)
+
+
+def _watched(job: Job, queue_position: int) -> InspectionStarted:
+    log.info("inspection job accepted", extra={"session_id": job.session_id, "job_id": job.job_id})
     _jobs[job.job_id] = job
     task = asyncio.create_task(_watch(job))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return InspectionStarted(
-        session_id=session_id,
+        session_id=job.session_id,
         inspection_id=job.job_id,
         job_id=job.job_id,
-        queue_position=accepted.queue_position,
+        queue_position=queue_position,
     )
+
+
+async def start_current(session_id: str) -> InspectionStarted:
+    """Inspect the page as the Runner browser shows it, without navigating (Story 6.7)."""
+    job = Job(job_id=new_id("ins"), session_id=session_id, url="", current_page=True)
+    try:
+        accepted = await runner_client.inspect_current(session_id, job.job_id)
+    except runner_client.RunnerError as exc:
+        log.warning("runner unavailable", extra={"session_id": session_id, "job_id": job.job_id})
+        raise ApiError(503, "runner_unavailable", f"the Runner could not inspect the page ({exc.message})") from exc
+    return _watched(job, accepted.queue_position)
 
 
 async def start_new(session_id: str, url: str) -> InspectionStarted:
@@ -136,10 +165,16 @@ async def _watch(job: Job) -> None:
                     f"The Runner did not finish within {timeout_ms} ms. Possible causes: a very slow page, "
                     "a long Runner queue, or the Runner stopped."
                 )
-                _store_failure(job, InspectionStatus.timeout, reason)
+                if job.current_page:  # the page's address is unknown: there is nothing to record
+                    job.error = ErrorBody(code="timeout", message=reason)
+                else:
+                    _store_failure(job, InspectionStatus.timeout, reason)
                 return
             await asyncio.sleep(POLL_INTERVAL_S)
         import_result(job.job_id, expected_session_id=job.session_id)
+    except NotStoredError as exc:
+        log.info("current page not stored", extra={**extra, "code": exc.error.code})
+        job.error = exc.error
     except Exception as exc:  # noqa: BLE001 - reported over SSE, never silent
         log.error("inspection import failed", exc_info=exc, extra=extra)
         job.error = ErrorBody(code="import_failed", message="The Runner result could not be imported")
@@ -176,6 +211,9 @@ def import_result(job_id: str, *, expected_session_id: str | None = None) -> Ins
         raise ValueError(f"result.json belongs to {inspection.inspection_id}, not {job_id}")
     if expected_session_id is not None and inspection.session_id != expected_session_id:
         raise ValueError(f"result.json of {job_id} names another session")
+    if result.current_page and (error := _unusable(inspection)) is not None:
+        runner_client.cleanup(job_id)
+        raise NotStoredError(error)
 
     base = f"inspections/{job_id}"
     inspection.screenshot = _copy_blob(job_id, inspection.screenshot, f"{base}/screenshot.png")
@@ -188,6 +226,20 @@ def import_result(job_id: str, *, expected_session_id: str | None = None) -> Ins
     runner_client.cleanup(job_id)
     log.info("inspection imported", extra={"session_id": inspection.session_id, "inspection_id": job_id})
     return inspection
+
+
+def _unusable(inspection: Inspection) -> ErrorBody | None:
+    """Why a current-page result must not be stored: no web page, or an origin without G0."""
+    try:
+        origin = gates.origin_of(inspection.final_url or "")
+    except ValueError:
+        origin = None
+    if origin is not None and origin not in gates.approved_origins(inspection.session_id):
+        message = f"The current page is on {origin}, which is not approved. Nothing was inspected or stored."
+        return ErrorBody(code="origin_not_approved", message=message, details={"origin": origin})
+    if origin is None or inspection.status is InspectionStatus.unreachable:
+        return ErrorBody(code="nothing_to_inspect", message=inspection.reason or "there is no page to inspect")
+    return None
 
 
 def recover() -> None:

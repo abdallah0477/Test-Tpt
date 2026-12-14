@@ -33,8 +33,10 @@ export function validateCode(codeId: string, version: number): Promise<Validatio
   return apiPost<ValidationRecord>(`/codegen/code/${codeId}/validate`, { version })
 }
 
-export function verifyCode(codeId: string, version: number): Promise<VerifyJob> {
-  return apiPost<VerifyJob>(`/codegen/code/${codeId}/verify`, { version })
+/** Every page by address, or (`currentPageOf`) one page's members on the browser's tab as it is. */
+export function verifyCode(codeId: string, version: number, currentPageOf?: string): Promise<VerifyJob> {
+  const body = currentPageOf ? { version, current_page_of: currentPageOf } : { version }
+  return apiPost<VerifyJob>(`/codegen/code/${codeId}/verify`, body)
 }
 
 export const codeEventsUrl = (jobId: string) => apiUrl(`/codegen/events/${jobId}`)

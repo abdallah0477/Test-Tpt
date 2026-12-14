@@ -42,6 +42,7 @@ from contracts.models import (
     MemberCount,
     ModelCallRecord,
     OriginTarget,
+    PageCheck,
     PageObject,
     PlanClarificationTurn,
     Precondition,
@@ -65,6 +66,8 @@ from contracts.models import (
     Visibility,
 )
 from contracts.runner_api import (
+    AllowOriginsRequest,
+    BlockedOrigins,
     CloseRequest,
     InspectionResult,
     InspectRequest,
@@ -75,11 +78,14 @@ from contracts.runner_api import (
 )
 
 __all__ = [
+    "AllowOriginsRequest",
+    "BlockedOrigins",
     "CodeCase",
     "CodeCheck",
     "CodeStep",
     "Member",
     "MemberCount",
+    "PageCheck",
     "LocatorCheckResult",
     "LocatorToCheck",
     "VerifyLocatorsRequest",

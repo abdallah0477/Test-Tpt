@@ -3,7 +3,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 import { ApiRequestError, errorMessage } from '../../api/client'
-import { inspectionUrls, startInspection, useCurrentInspection, useReinspect, useRetryInspection } from '../../api/inspection'
+import {
+  inspectCurrentPage,
+  inspectionUrls,
+  startInspection,
+  useCurrentInspection,
+  useReinspect,
+  useRetryInspection,
+} from '../../api/inspection'
 import { createSession } from '../../api/session'
 import type { DoneData, StartedJob } from '../../api/types'
 import { useJobEvents } from '../../api/useJobEvents'
@@ -62,9 +69,11 @@ export function useInspectionFlow() {
 
   const retry = useRetryInspection()
   const reinspect = useReinspect()
+  const inspectCurrent = useMutation({ mutationFn: inspectCurrentPage })
+  const [currentJobId, setCurrentJobId] = useState<string | null>(null) // retrying it must not load a URL
 
   const jobRunning = job !== null && !['done', 'failed', 'closed'].includes(jobEvents.state)
-  const busy = start.isPending || retry.isPending || reinspect.isPending || jobRunning
+  const busy = start.isPending || retry.isPending || reinspect.isPending || inspectCurrent.isPending || jobRunning
 
   return {
     sessionId,
@@ -81,6 +90,19 @@ export function useInspectionFlow() {
     },
     retry: (inspectionId: string) =>
       retry.mutate(inspectionId, { onSuccess: follow, onError: (e) => setActionError(errorMessage(e)) }),
+    /** True when the followed job inspects the current page. */
+    currentPageJob: job !== null && job.job_id === currentJobId,
+    inspectCurrent: () => {
+      if (sessionId === null) return
+      setActionError(null)
+      inspectCurrent.mutate(sessionId, {
+        onSuccess: (started) => {
+          setCurrentJobId(started.job_id)
+          follow(started)
+        },
+        onError: (e) => setActionError(errorMessage(e)),
+      })
+    },
     reinspect: () => {
       if (sessionId === null) return
       reinspect.mutate(sessionId, { onSuccess: follow, onError: (e) => setActionError(errorMessage(e)) })

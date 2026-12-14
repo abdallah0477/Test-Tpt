@@ -123,13 +123,14 @@ export function useCode(tpId: string, planVersion: number, onNotRenderable: () =
   })
 
   const startVerify = useMutation({
-    mutationFn: (code: TestCodeVersion) => verifyCode(code.code_id, code.version),
+    mutationFn: ({ code, currentPageOf }: { code: TestCodeVersion; currentPageOf?: string }) =>
+      verifyCode(code.code_id, code.version, currentPageOf),
     onMutate: () => {
       clearMessages()
       setVerifyRun(null)
     },
-    onSuccess: ({ job_id }, code) => setVerifyRun({ jobId: job_id, codeId: code.code_id, version: code.version }),
-    onError: (error, code) => {
+    onSuccess: ({ job_id }, { code }) => setVerifyRun({ jobId: job_id, codeId: code.code_id, version: code.version }),
+    onError: (error, { code }) => {
       onError(error)
       void reloadRecords(code.code_id) // a refusal for a missing G0 still appends a failed record
     },
@@ -179,7 +180,7 @@ export function useCode(tpId: string, planVersion: number, onNotRenderable: () =
     busy: generate.isPending || validate.isPending || verifying || swap.isPending || approve.isPending,
     generate: () => generate.mutate(planVersion),
     validate: (code: TestCodeVersion) => validate.mutate(code),
-    verify: (code: TestCodeVersion) => startVerify.mutate(code),
+    verify: (code: TestCodeVersion, currentPageOf?: string) => startVerify.mutate({ code, currentPageOf }),
     swap: (code: TestCodeVersion, member: string, body: SwapLocatorRequest) => swap.mutate({ code, member, body }),
     approve: (code: TestCodeVersion) => approve.mutate(code),
   }

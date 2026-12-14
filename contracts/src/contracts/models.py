@@ -251,10 +251,22 @@ class Session(Model):
     inspection_ids: list[str] = Field(default_factory=list)
     goals: list[GoalEntry] = Field(default_factory=list, description="Goal history; the last entry is current")
     scope: Scope = Field(default_factory=Scope)
+    pages: list[Scope] = Field(
+        default_factory=list,
+        description="One Scope per page of a multi-page plan, in order; the first is the start page (Story 6.7). "
+        "Empty: `scope` alone is a one-page plan",
+    )
     filters: ScopeFilters = Field(default_factory=ScopeFilters, description="Active group filters (FR-12)")
     confidence: float | None = Field(default=None, ge=0, le=1)
     actionable: bool = False
     clarification: list[ClarificationTurn] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _pages(self) -> "Session":
+        ids = [p.inspection_id for p in self.pages]
+        if None in ids or len(ids) != len(set(ids)):
+            raise ValueError("pages holds one Scope per Inspection")
+        return self
 
     @property
     def current_goal(self) -> str | None:
@@ -421,24 +433,41 @@ class TestCase(Model):
 
 
 class TestPlanContent(Model):
-    """`content` of a test_plan version (AD-12). Every FindingRef points into `inspection_id`."""
+    """`content` of a test_plan version (AD-12). Every FindingRef points into one of `inspection_ids`:
+    `inspection_id` (the start page) or `more_inspection_ids` (further pages, Story 6.7)."""
 
     __test__ = False  # not a pytest class
 
     inspection_id: str
+    more_inspection_ids: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,  # absent for one-page plans, so older stored versions keep their hashes
+        description="The plan's further pages, in order (Story 6.7)",
+    )
     goal: str | None = None
     cases: list[TestCase] = Field(min_length=1)
+
+    @property
+    def inspection_ids(self) -> list[str]:
+        """Every page of the plan, the start page first."""
+        return [self.inspection_id, *self.more_inspection_ids]
 
     @model_validator(mode="after")
     def _consistent(self) -> "TestPlanContent":
         ids = [c.tc_id for c in self.cases]
         if len(ids) != len(set(ids)):
             raise ValueError("tc_id values must be unique")
+        pages = self.inspection_ids
+        if len(pages) != len(set(pages)):
+            raise ValueError("a plan names each Inspection once")
         for case in self.cases:
             targets = [s.target for s in case.steps] + [x.target for x in [*case.preconditions, *case.expected]]
             for ref in targets:
-                if ref is not None and ref.inspection_id != self.inspection_id:
+                if ref is not None and ref.inspection_id not in pages:
                     raise ValueError(f"{case.tc_id} cites {ref.finding_id} of another Inspection")
+            for item in case.preconditions:
+                if item.target is not None and item.target.inspection_id != self.inspection_id:
+                    raise ValueError(f"{case.tc_id}: a precondition can only check the start page")
         return self
 
 
@@ -524,6 +553,11 @@ class PageObject(Model):
     module: str = Field(pattern=r"^[a-z_][a-z0-9_]*$", max_length=40)
     url: str
     members: list[Member] = Field(default_factory=list)
+    inspection_id: str | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,  # absent for one-page code, so older stored versions keep their hashes
+        description="The page's Inspection, set when the code has several pages (Story 6.8)",
+    )
 
     @model_validator(mode="after")
     def _unique(self) -> "PageObject":
@@ -534,15 +568,41 @@ class PageObject(Model):
 
 
 class TestCodeContent(Model):
-    """`content` of a test_code version (AD-12). One PageObject per Inspection; a plan has one Inspection."""
+    """`content` of a test_code version (AD-12). One PageObject per Inspection of the plan, the start
+    page first; `inspection_id` is the start page's (Story 6.8)."""
 
     __test__ = False  # not a pytest class
 
     tp_id: str
     plan_version: int = Field(ge=1)
     inspection_id: str
-    page_objects: list[PageObject] = Field(min_length=1, max_length=1)
+    page_objects: list[PageObject] = Field(min_length=1)
     cases: list[CodeCase] = Field(min_length=1)
+
+    def inspection_id_of(self, page: PageObject) -> str:
+        return page.inspection_id or self.inspection_id
+
+    @property
+    def inspection_ids(self) -> list[str]:
+        """Every page's Inspection, the start page first."""
+        return [self.inspection_id_of(po) for po in self.page_objects]
+
+    @model_validator(mode="after")
+    def _pages(self) -> "TestCodeContent":
+        pages = self.page_objects
+        if len(pages) > 1 and any(po.inspection_id is None for po in pages):
+            raise ValueError("every page object needs an inspection_id when there are several")
+        if self.inspection_id_of(pages[0]) != self.inspection_id:
+            raise ValueError("the first page object must be the start page")
+        for name, values in (
+            ("inspection_id", self.inspection_ids),
+            ("class_name", [po.class_name for po in pages]),
+            ("module", [po.module for po in pages]),
+            ("member name", [m.name for po in pages for m in po.members]),
+        ):
+            if len(values) != len(set(values)):
+                raise ValueError(f"{name} values must be unique across page objects")
+        return self
 
     @model_validator(mode="after")
     def _consistent(self) -> "TestCodeContent":
@@ -559,7 +619,7 @@ class TestCodeContent(Model):
                     raise ValueError(f"{case.tc_id} uses unknown member {item.member!r}")
         for po in self.page_objects:
             for m in po.members:
-                if m.finding.inspection_id != self.inspection_id:
+                if m.finding.inspection_id != self.inspection_id_of(po):
                     raise ValueError(f"member {m.name} cites another Inspection")
         return self
 
@@ -571,7 +631,7 @@ class ValidationProblem(Model):
     line: int | None = Field(default=None, ge=1)
     rule: str = Field(
         description="static: syntax | allowlist | locator | ruff_unavailable | a ruff code, e.g. F401; "
-        "live: locator_live | unreachable | timeout | runner_error | gate"
+        "live: locator_live | unreachable | timeout | runner_error | gate | address | not_checked"
     )
     message: str
     member: str | None = None
@@ -584,11 +644,26 @@ class MemberCount(Model):
     match_count: int = Field(ge=0)
 
 
+class PageCheck(Model):
+    """One page's latest live result for a code version (Story 6.8)."""
+
+    inspection_id: str
+    url: str = Field(description="The page's address, as the code knows it")
+    mode: Literal["address", "current"] = Field(description="Loaded by address, or the tab the tester had open")
+    passed: bool
+    problems: list[ValidationProblem] = Field(default_factory=list)
+    counts: list[MemberCount] | None = None
+    final_url: str | None = None
+    browser_ms: int | None = Field(default=None, ge=0)
+    checked_at: UtcDatetime = Field(default_factory=utc_now)
+
+
 class ValidationRecord(Model):
     """One line of artifacts/test_code/{code}/validation.jsonl, appended by v1/codegen (Stories 6.3, 6.4).
 
-    `passed` is true only with zero problems. `counts`, `final_url` and `browser_ms` belong to
-    `live` records; they are null on `static` ones.
+    `passed` is true only with zero problems. `counts`, `final_url`, `browser_ms` and `pages` belong to
+    `live` records; they are null on `static` ones. A live record is cumulative: `pages` holds every
+    checked page's latest result for this content hash, and an unchecked page is a problem.
     """
 
     code_id: str
@@ -601,6 +676,11 @@ class ValidationRecord(Model):
     counts: list[MemberCount] | None = None
     final_url: str | None = None
     browser_ms: int | None = Field(default=None, ge=0, description="Runner browser time; never model time")
+    pages: list[PageCheck] | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Live records since Story 6.8: each checked page's latest result",
+    )
 
     @model_validator(mode="after")
     def _passed(self) -> "ValidationRecord":

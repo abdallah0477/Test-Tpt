@@ -12,6 +12,9 @@
   observed") that are added to the response as they are; they aren't model output.
 - `progress(step, message, done, total)` reports building_prompt, calling_model,
   validating and retry_N for SSE; nothing is streamed from the model.
+- A LoopScope may span several pages (Story 6.7). finding_ids repeat across Inspections, so the
+  model is given page-unique ids (the first page keeps its own) and LoopScope maps them back to
+  FindingRefs.
 - Validation per claim: schema structure, every FindingRef exists in the Inspection
   and is in Scope, every quote (structured `quotes` and `name="value"` in the text)
   matches the cited Finding exactly, and prose quotes such as "the ID 'pw'" or
@@ -114,18 +117,83 @@ class AnswerSections(Model):
     next_step: list[Claim] = Field(default_factory=list)
 
 
+_FINDING_ID = re.compile(r"\bf_\d{3,}\b")
+
+
 @dataclass
 class LoopScope:
-    """The Inspection and Scope the answer must stay within. Empty refs = the whole Inspection."""
+    """The Inspection and Scope the answer must stay within. Empty refs = the whole Inspection,
+    unless `only` is set, then none of it.
+
+    `more` holds the further pages of a multi-page plan. Every id in and out of these methods
+    is the page-unique one the model sees: page 1 keeps its finding_ids, page n's f_002 is
+    f_(n-1)002.
+    """
 
     inspection: Inspection
     refs: list[FindingRef] = field(default_factory=list)
+    more: list["LoopScope"] = field(default_factory=list)
+    only: bool = False
+
+    @property
+    def pages(self) -> list["LoopScope"]:
+        return [self, *self.more]
+
+    def _numbering(self) -> dict[str, tuple[int, Finding]]:
+        """model id -> (page index, the Finding as recorded) for every Finding of every page."""
+        step = 1000
+        while any(int(f.finding_id[2:]) >= step for p in self.pages for f in p.inspection.findings):
+            step *= 10
+        return {
+            (f.finding_id if n == 0 else f"f_{n * step + int(f.finding_id[2:])}"): (n, f)
+            for n, page in enumerate(self.pages)
+            for f in page.inspection.findings
+        }
+
+    def known(self) -> dict[str, Finding]:
+        return {
+            key: f if key == f.finding_id else f.model_copy(update={"finding_id": key})
+            for key, (_, f) in self._numbering().items()
+        }
 
     def in_scope(self) -> dict[str, Finding]:
-        findings = {f.finding_id: f for f in self.inspection.findings}
-        if not self.refs:
-            return findings
-        return {r.finding_id: findings[r.finding_id] for r in self.refs if r.finding_id in findings}
+        """The Findings in Scope, page by page, in Scope order."""
+        known = self.known()
+        ids = {(n, f.finding_id): key for key, (n, f) in self._numbering().items()}
+        found: dict[str, Finding] = {}
+        for n, page in enumerate(self.pages):
+            wanted = [r.finding_id for r in page.refs]
+            if not wanted and not page.only:
+                wanted = [f.finding_id for f in page.inspection.findings]
+            found.update({ids[n, i]: known[ids[n, i]] for i in wanted if (n, i) in ids})
+        return found
+
+    def ref(self, model_id: str) -> FindingRef:
+        """The FindingRef behind a model id."""
+        n, finding = self._numbering()[model_id]
+        return FindingRef(inspection_id=self.pages[n].inspection.inspection_id, finding_id=finding.finding_id)
+
+    def model_id(self, ref: FindingRef) -> str | None:
+        for key, (n, finding) in self._numbering().items():
+            if (self.pages[n].inspection.inspection_id, finding.finding_id) == (ref.inspection_id, ref.finding_id):
+                return key
+        return None
+
+    def page_numbers(self) -> dict[str, int]:
+        """model id -> page number (from 1); empty for a single page, whose prompts don't name pages."""
+        return {key: n + 1 for key, (n, _) in self._numbering().items()} if self.more else {}
+
+    def readable(self, text: str) -> str:
+        """Model ids of later pages written as the tester knows them: "f_002 (page 2)"."""
+        if not self.more:
+            return text
+        numbering = self._numbering()
+
+        def name(match: re.Match) -> str:
+            n, finding = numbering.get(match.group(), (0, None))
+            return f"{finding.finding_id} (page {n + 1})" if n else match.group()
+
+        return _FINDING_ID.sub(name, text)
 
 
 @dataclass
@@ -178,8 +246,7 @@ def _check_quote(finding: Finding, name: str, value: str) -> str | None:
 
 def check_claim(claim: Claim, scope: LoopScope, section: str) -> list[str]:
     errors = []
-    inspection = scope.inspection
-    known = {f.finding_id: f for f in inspection.findings}
+    known = scope.known()
     allowed = scope.in_scope()
     cited: list[Finding] = []
     for finding_id in claim.refs:
@@ -272,14 +339,14 @@ def allocate_response_id() -> str:
 
 
 def _sections(
-    output: BaseModel | None, preface: dict[str, list[ResponseItem]] | None, inspection_id: str
+    output: BaseModel | None, preface: dict[str, list[ResponseItem]] | None, scope: LoopScope
 ) -> ResponseSections:
     items: dict[str, list[ResponseItem]] = {name: list((preface or {}).get(name, [])) for name in SECTIONS}
     for name in claim_fields(output) if output is not None else []:
         target = name if name in SECTIONS else "next_step"
         for claim in getattr(output, name):
-            refs = [FindingRef(inspection_id=inspection_id, finding_id=f) for f in dict.fromkeys(claim.refs)]
-            items[target].append(ResponseItem(text=claim.text, refs=refs))
+            refs = [scope.ref(f) for f in dict.fromkeys(claim.refs)]
+            items[target].append(ResponseItem(text=scope.readable(claim.text), refs=refs))
     return ResponseSections(**items)
 
 
@@ -312,6 +379,7 @@ async def run(
     parts.inspection_id = parts.inspection_id or inspection_id
     if not parts.findings:
         parts.findings = list(scope.in_scope().values())
+    parts.page_of = parts.page_of or scope.page_numbers()
     messages, budget = prompting.build_messages(parts, settings.num_ctx, settings.num_predict)
     json_schema = schema.model_json_schema()
 
@@ -324,7 +392,7 @@ async def run(
             "model": [settings.provider, settings.model, settings.temperature, settings.num_ctx],
             "schema": json_schema,
             "messages": messages,
-            "scope": [r.model_dump() for r in scope.refs],
+            "scope": [r.model_dump() for page in scope.pages for r in page.refs],
             "preface": {k: [i.model_dump(mode="json") for i in v] for k, v in (preface or {}).items()},
         }
     )
@@ -375,7 +443,7 @@ async def run(
     if outcome is ValidationOutcome.blocked and output is not None:
         blocked_count = len(bad)
         output = _block(output, bad)
-    sections = _sections(output, preface, inspection_id)
+    sections = _sections(output, preface, scope)
     remaining = sum(len(getattr(output, name)) for name in claim_fields(output)) if output is not None else 0
     notice = None
     if outcome is ValidationOutcome.blocked:

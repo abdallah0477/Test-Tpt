@@ -1,6 +1,6 @@
 // TanStack Query hooks and calls for /api/v1/session.
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { apiGet, apiPost, apiPut } from './client'
+import { apiDelete, apiGet, apiPost, apiPut } from './client'
 import type { ConfidenceReport, GoalRequest, InspectionSummary, ScopeFilters, ScopeRequest, Session } from './types'
 
 export const sessionKeys = {
@@ -42,6 +42,15 @@ export function putGoal(sessionId: string, rev: number, body: GoalRequest): Prom
 
 export function putScope(sessionId: string, rev: number, body: ScopeRequest): Promise<Session> {
   return apiPut<Session>(`/session/${sessionId}/scope`, body, rev)
+}
+
+/** The page list of a multi-page plan (Story 6.7): adding a listed Inspection replaces its Scope. */
+export function addPage(sessionId: string, rev: number, body: ScopeRequest): Promise<Session> {
+  return apiPost<Session>(`/session/${sessionId}/pages`, body, rev)
+}
+
+export function removePage(sessionId: string, rev: number, inspectionId: string): Promise<Session> {
+  return apiDelete<Session>(`/session/${sessionId}/pages/${inspectionId}`, rev)
 }
 
 export function putFilters(sessionId: string, rev: number, body: ScopeFilters): Promise<Session> {

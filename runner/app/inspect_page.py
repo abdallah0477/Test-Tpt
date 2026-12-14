@@ -66,7 +66,9 @@ class SessionState:
     """What the route handler needs: the allowed origins and what it blocked."""
 
     allowed: set[str] = field(default_factory=set)
-    blocked: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)  # every blocked request of the running job
+    # origins of blocked top-level page navigations, oldest first, until they are allowed (Story 6.7)
+    blocked_pages: dict[str, None] = field(default_factory=dict)
 
 
 def origin_of(url: str) -> str | None:
@@ -160,6 +162,38 @@ def take_crops(page: Any, findings: list[Finding], out_dir: Path, max_crops: int
         taken += 1
 
 
+@dataclass
+class _Capture:
+    """What one inspection job has found out so far, turned into its InspectionResult at the end."""
+
+    job_id: str
+    session_id: str
+    url: str
+    current_page: bool = False
+    status: InspectionStatus | None = None
+    reasons: list[str] = field(default_factory=list)
+    started: float = field(default_factory=time.monotonic)
+    captured_at: Any = field(default_factory=utc_now)
+
+    def result(
+        self, findings: list[Finding], final_url: str | None, screenshot: str | None, login: bool = False
+    ) -> InspectionResult:
+        inspection = Inspection(
+            inspection_id=self.job_id,
+            session_id=self.session_id,
+            requested_url=self.url,
+            final_url=final_url,
+            captured_at=self.captured_at,
+            status=self.status or InspectionStatus.complete,
+            reason=" ".join(self.reasons) or None,
+            screenshot=screenshot,
+            counts=count(findings),
+            browser_ms=int((time.monotonic() - self.started) * 1000),
+            findings=findings,
+        )
+        return InspectionResult(inspection=inspection, login_detected=login, current_page=self.current_page)
+
+
 def inspect(
     page: Any,
     *,
@@ -173,26 +207,8 @@ def inspect(
     deadline: JobDeadline,
     max_crops: int,
 ) -> InspectionResult:
-    started = time.monotonic()
-    captured_at = utc_now()
-    status: InspectionStatus | None = None
-    reasons: list[str] = []
-
-    def result(findings: list[Finding], final_url: str | None, screenshot: str | None, login: bool = False):
-        inspection = Inspection(
-            inspection_id=job_id,
-            session_id=session_id,
-            requested_url=url,
-            final_url=final_url,
-            captured_at=captured_at,
-            status=status or InspectionStatus.complete,
-            reason=" ".join(reasons) or None,
-            screenshot=screenshot,
-            counts=count(findings),
-            browser_ms=int((time.monotonic() - started) * 1000),
-            findings=findings,
-        )
-        return InspectionResult(inspection=inspection, login_detected=login)
+    """Load `url`, then capture the page."""
+    capture = _Capture(job_id=job_id, session_id=session_id, url=url)
 
     # ---- load
     emit("load", f"Loading {url}")
@@ -200,8 +216,8 @@ def inspect(
     try:
         page.goto(url, wait_until="load", timeout=load_timeout_ms)
     except PlaywrightTimeoutError:
-        status = InspectionStatus.timeout
-        reasons.append(
+        capture.status = InspectionStatus.timeout
+        capture.reasons.append(
             f"The page did not finish loading within {load_timeout_ms} ms (inspection.load_timeout_ms). "
             "Showing what had loaded by then."
         )
@@ -210,18 +226,77 @@ def inspect(
         except PlaywrightError:
             pass
     except PlaywrightError as error:
-        status = InspectionStatus.unreachable
-        reasons.append(unreachable_reason(error, state))
+        capture.status = InspectionStatus.unreachable
+        capture.reasons.append(unreachable_reason(error, state))
         emit("load", "Page unreachable")
-        return result([], None, None)
-    if status is None:
-        try:
-            page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_MS)
-        except PlaywrightTimeoutError:
-            pass  # pages that keep polling never go idle; "load" already fired
+        return capture.result([], None, None)
+    if capture.status is None:
+        _settle(page)
     final_url = page.url
     if state.blocked:
         emit("load", f"Blocked {len(state.blocked)} request(s) to unapproved origins")
+    return _capture(page, capture, final_url, out_dir=out_dir, emit=emit, deadline=deadline, max_crops=max_crops)
+
+
+def inspect_current(
+    page: Any,
+    *,
+    job_id: str,
+    session_id: str,
+    load_timeout_ms: int,
+    out_dir: Path,
+    state: SessionState,
+    emit: Emit,
+    deadline: JobDeadline,
+    max_crops: int,
+) -> InspectionResult:
+    """Capture the tab as the tester left it: nothing is navigated or reloaded (Story 6.7)."""
+    capture = _Capture(job_id=job_id, session_id=session_id, url=page.url, current_page=True)
+    state.blocked.clear()
+    emit("load", "Reading the current page")
+    try:
+        page.wait_for_load_state("load", timeout=load_timeout_ms)  # e.g. a form was just submitted by hand
+        _settle(page)
+    except PlaywrightTimeoutError:
+        capture.status = InspectionStatus.timeout
+        capture.reasons.append(
+            f"The page did not finish loading within {load_timeout_ms} ms (inspection.load_timeout_ms). "
+            "Showing what had loaded by then."
+        )
+    capture.url = url = page.url
+    origin = origin_of(url)
+    if origin is None or origin not in state.allowed:
+        capture.status = InspectionStatus.unreachable
+        if origin is None:
+            capture.reasons.append(
+                "The newest tab shows no web page (it is empty, or shows a browser error). "
+                "Go to the page you want in the browser and inspect again."
+            )
+        else:
+            state.blocked_pages[origin] = None
+            capture.reasons.append(f"The current page is on {origin}, which is not an approved origin.")
+        return capture.result([], url if origin else None, None)
+    return _capture(page, capture, url, out_dir=out_dir, emit=emit, deadline=deadline, max_crops=max_crops)
+
+
+def _settle(page: Any) -> None:
+    try:
+        page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_MS)
+    except PlaywrightTimeoutError:
+        pass  # pages that keep polling never go idle; "load" already fired
+
+
+def _capture(
+    page: Any,
+    capture: _Capture,
+    final_url: str,
+    *,
+    out_dir: Path,
+    emit: Emit,
+    deadline: JobDeadline,
+    max_crops: int,
+) -> InspectionResult:
+    """Extract, verify locators, take screenshots and decide the status of the loaded page."""
 
     # ---- extract
     emit("extract", "Extracting interactive elements")
@@ -237,8 +312,8 @@ def inspect(
         finding.locators = locators.verify(page, finding, raw_element.get("href"))
         verified += 1
     if verified < len(findings):
-        status = status or InspectionStatus.timeout
-        reasons.append(
+        capture.status = capture.status or InspectionStatus.timeout
+        capture.reasons.append(
             f"The job time limit was reached: locators were verified for {verified} of {len(findings)} Findings."
         )
     emit("locators", f"Verified locators for {verified} of {len(findings)} Findings")
@@ -251,13 +326,13 @@ def inspect(
         screenshot = "screenshot.png"
         take_crops(page, findings, out_dir, max_crops, deadline)
     except PlaywrightError:
-        reasons.append("The screenshot could not be taken.")
+        capture.reasons.append("The screenshot could not be taken.")
 
     # ---- status
-    login_detected, login_required = looks_like_login_wall(findings, url, final_url)
-    if status is None and login_required:
-        status = InspectionStatus.login_required
-        reasons.append(
+    login_detected, login_required = looks_like_login_wall(findings, capture.url, final_url)
+    if capture.status is None and login_required:
+        capture.status = InspectionStatus.login_required
+        capture.reasons.append(
             "This page needs a login. Sign in by hand in the visible browser, then click Re-inspect. "
             "Credentials are never asked for or stored."
         )
@@ -270,10 +345,10 @@ def inspect(
     if stats["frames"]:
         problems.append(f"{stats['frames']} visible iframe(s) were not inspected")
     if problems:
-        if status is None:
-            status = InspectionStatus.partial
+        if capture.status is None:
+            capture.status = InspectionStatus.partial
             inspected = counts.total - counts.inaccessible
-            reasons.append(f"Inspected {inspected} of {counts.total} elements; " + "; ".join(problems) + ".")
+            capture.reasons.append(f"Inspected {inspected} of {counts.total} elements; " + "; ".join(problems) + ".")
         else:
-            reasons.append("Also: " + "; ".join(problems) + ".")
-    return result(findings, final_url, screenshot, login_detected)
+            capture.reasons.append("Also: " + "; ".join(problems) + ".")
+    return capture.result(findings, final_url, screenshot, login_detected)

@@ -4,6 +4,9 @@ v1/session is the only writer of sessions/{ses}/session.json (store.update_json)
 The list of Inspections is derived by scanning inspections/*/inspection.json
 (written by v1/inspection), so v1/inspection never writes session.json (AD-1, AD-4).
 
+The page list (Story 6.7) is `Session.pages`: one Scope per Inspection, in order, the first
+being the start page of a multi-page plan.
+
 Every write recomputes `confidence` and `actionable` with utils/confidence (AD-16).
 
 Clarification ownership split: v1/assistant only GENERATES a question (a validated
@@ -54,6 +57,11 @@ _session_inspections = context.session_inspections
 _load = context.load_session
 _session_inspection = context.session_inspection
 _context_inspection = context.context_inspection
+_page_inspections = context.page_inspections
+
+
+def _confidence(session: Session) -> confidence.ConfidenceReport:
+    return confidence.compute(session, _context_inspection(session), _page_inspections(session))
 
 
 def _parse_if_match(if_match: str | None) -> int:
@@ -74,7 +82,7 @@ def _update(session_id: str, if_match: str | None, change: Callable[[Session], N
     def apply(current: dict) -> dict:
         session = Session.model_validate(current)
         change(session)
-        report = confidence.compute(session, _context_inspection(session))
+        report = _confidence(session)
         session.confidence = report.score
         session.actionable = report.actionable
         session.updated_at = utc_now()
@@ -149,6 +157,16 @@ def set_scope(
     session_id: str, body: ScopeRequest, response: Response, if_match: str | None = Header(default=None)
 ) -> Session:
     """Replace the Scope: refs of one stored Inspection of this Session (duplicates are dropped)."""
+    scope = _checked_scope(session_id, body)
+
+    def change(session: Session) -> None:
+        session.scope = scope
+
+    return _update(session_id, if_match, change, response)
+
+
+def _checked_scope(session_id: str, body: ScopeRequest) -> Scope:
+    """The Scope a request names: recorded Findings of one Inspection of this Session, without duplicates."""
     inspection = _session_inspection(session_id, body.inspection_id)
     known = {f.finding_id for f in inspection.findings}
     errors = []
@@ -162,9 +180,37 @@ def set_scope(
             refs.append(ref)
     if errors:
         raise ApiError(422, "invalid_scope", "the Scope names Findings that were not recorded", {"errors": errors})
+    return Scope(inspection_id=body.inspection_id, refs=refs)
+
+
+@router.post("/{session_id}/pages", response_model=Session)
+def add_page(
+    session_id: str, body: ScopeRequest, response: Response, if_match: str | None = Header(default=None)
+) -> Session:
+    """Add a page's Scope at the end of the page list; an Inspection already listed keeps its place."""
+    page = _checked_scope(session_id, body)
+    if not page.refs:
+        raise ApiError(422, "invalid_scope", "select Findings into the Scope before adding the page")
 
     def change(session: Session) -> None:
-        session.scope = Scope(inspection_id=body.inspection_id, refs=refs)
+        ids = [p.inspection_id for p in session.pages]
+        if page.inspection_id in ids:
+            session.pages[ids.index(page.inspection_id)] = page
+        else:
+            session.pages.append(page)
+
+    return _update(session_id, if_match, change, response)
+
+
+@router.delete("/{session_id}/pages/{inspection_id}", response_model=Session)
+def remove_page(
+    session_id: str, inspection_id: str, response: Response, if_match: str | None = Header(default=None)
+) -> Session:
+    def change(session: Session) -> None:
+        kept = [p for p in session.pages if p.inspection_id != inspection_id]
+        if len(kept) == len(session.pages):
+            raise ApiError(404, "page_not_found", f"{inspection_id} is not in the page list")
+        session.pages = kept
 
     return _update(session_id, if_match, change, response)
 
@@ -193,8 +239,7 @@ def filter_preview(session_id: str, body: FilterPreviewRequest) -> FilterPreview
 @router.get("/{session_id}/confidence", response_model=confidence.ConfidenceReport)
 def get_confidence(session_id: str) -> confidence.ConfidenceReport:
     """The current confidence with its signals (computed, never from the model)."""
-    session = _load(session_id)
-    return confidence.compute(session, _context_inspection(session))
+    return _confidence(_load(session_id))
 
 
 @router.post("/{session_id}/clarification", response_model=Session)

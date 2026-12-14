@@ -1,11 +1,15 @@
 """One locator check (Story 6.4): load the page as inspection does, then count each locator.
 
+With `current_page` (Story 6.8) nothing is loaded or reloaded: the locators are counted on the
+tab as the tester left it, and `final_url` is its address.
+
 Runs inside the worker thread only (Playwright sync API). Nothing on the page is clicked,
 filled or otherwise acted on; the locators are built by the same `playwright_locator()` the
 Inspection used.
 
 Status:
-- unreachable: navigation failed (DNS, connection refused, blocked origin ...); no counts.
+- unreachable: navigation failed (DNS, connection refused, blocked origin ...), or the current
+               tab shows no web page of an approved origin; no counts.
 - timeout:     the page did not finish loading within load_timeout_ms (no counts), or the job
                ran out of time while counting (the counts so far).
 - ok:          the page loaded and every locator was counted.
@@ -19,7 +23,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from app import locators
-from app.inspect_page import NETWORK_IDLE_MS, Emit, JobDeadline, SessionState, unreachable_reason
+from app.inspect_page import NETWORK_IDLE_MS, Emit, JobDeadline, SessionState, origin_of, unreachable_reason
 
 
 def verify_page(
@@ -33,6 +37,7 @@ def verify_page(
     state: SessionState,
     emit: Emit,
     deadline: JobDeadline,
+    current_page: bool = False,
 ) -> LocatorCheckResult:
     started = time.monotonic()
     counts: list[MemberCount] = []
@@ -48,10 +53,13 @@ def verify_page(
             reason=reason,
         )
 
-    emit("load", f"Loading {url}")
+    emit("load", "Reading the current page" if current_page else f"Loading {url}")
     state.blocked.clear()
     try:
-        page.goto(url, wait_until="load", timeout=load_timeout_ms)
+        if current_page:
+            page.wait_for_load_state("load", timeout=load_timeout_ms)  # e.g. a form was just submitted by hand
+        else:
+            page.goto(url, wait_until="load", timeout=load_timeout_ms)
     except PlaywrightTimeoutError:
         try:
             page.evaluate("window.stop()")
@@ -67,6 +75,18 @@ def verify_page(
     except PlaywrightTimeoutError:
         pass  # pages that keep polling never go idle; "load" already fired
     final_url = page.url
+    if current_page:
+        origin = origin_of(final_url)
+        if origin is None:
+            reason = (
+                "The newest tab shows no web page (it is empty, or shows a browser error). "
+                "Go to the page you want in the browser and verify again."
+            )
+            return result("unreachable", None, reason)
+        if origin not in state.allowed:
+            state.blocked_pages[origin] = None
+            reason = f"The current page is on {origin}, which is not an approved origin."
+            return result("unreachable", final_url, reason)
     if state.blocked:
         emit("load", f"Blocked {len(state.blocked)} request(s) to unapproved origins")
 

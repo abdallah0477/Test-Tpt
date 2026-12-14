@@ -2033,11 +2033,16 @@ details summary {
 
 .code-warnings,
 .code-checks,
+.code-pages,
 .code-problems {
   margin: 0;
   padding-left: 1.1rem;
   font-size: 0.85rem;
   overflow-wrap: anywhere;
+}
+
+.code-pages li button {
+  margin-left: 0.5rem;
 }
 
 .code-warnings {
@@ -2058,4 +2063,47 @@ details summary {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ---------------------------------------------------------------- multi-page plans (6.7) */
+
+.current-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+.current-page p {
+  margin: 0;
+}
+
+.current-page-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.page-list {
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.page-items {
+  margin: 0.6rem 0 0;
+  padding-left: 1.4rem;
+}
+
+.page-item {
+  margin-bottom: 0.4rem;
+  overflow-wrap: anywhere;
+}
+
+.page-item > * {
+  margin-right: 0.5rem;
+}
+
+.page-item[aria-current='page'] {
+  font-weight: 600;
 }

@@ -1,21 +1,27 @@
 """Inspections: start, read, export, blobs, progress events, retry and re-inspect.
 
-Stories 1.4, 1.7, 1.10, 1.11. Credentials are never accepted, logged or stored:
+Stories 1.4, 1.7, 1.10, 1.11, 6.7. Credentials are never accepted, logged or stored:
 URLs with a user/password part are rejected.
 """
 
 import re
 from urllib.parse import urlsplit
 
-from contracts import Inspection, SseEvent, is_id
+from contracts import BlockedOrigins, Inspection, SseEvent, is_id
 from fastapi import APIRouter, Query, Response
 from fastapi.responses import JSONResponse
 
-from app.utils import gates, store
+from app.utils import gates, runner_client, store
 from app.utils.errors import ApiError
 from app.utils.events import event_response
 from app.v1.inspection import jobs
-from app.v1.inspection.schemas import InspectionStarted, ReinspectRequest, StartInspectionRequest
+from app.v1.inspection.schemas import (
+    ApproveOriginRequest,
+    InspectCurrentRequest,
+    InspectionStarted,
+    ReinspectRequest,
+    StartInspectionRequest,
+)
 
 router = APIRouter(prefix="/api/v1/inspection", tags=["inspection"])
 
@@ -90,6 +96,56 @@ async def reinspect(body: ReinspectRequest) -> InspectionStarted:
     if last is None:
         raise ApiError(409, "no_inspection", "start an inspection before re-inspecting")
     return await jobs.start(body.session_id, last.requested_url, reinspect=True)
+
+
+@router.post("/inspect-current", response_model=InspectionStarted, status_code=202)
+async def inspect_current(body: InspectCurrentRequest) -> InspectionStarted:
+    """A new Inspection of the page the Runner browser shows now, without reloading it (Story 6.7).
+
+    A page of an unapproved origin stores nothing: the job fails with `origin_not_approved`.
+    """
+    _require_session(body.session_id)
+    if _latest(body.session_id) is None:
+        raise ApiError(409, "no_inspection", "inspect a URL first to open the browser")
+    return await jobs.start_current(body.session_id)
+
+
+async def _blocked(session_id: str) -> list[str]:
+    try:
+        origins = await runner_client.blocked_origins(session_id)
+    except runner_client.RunnerError:
+        return []  # the header already shows that the Runner is down
+    approved = gates.approved_origins(session_id)
+    return [o for o in origins if o not in approved]
+
+
+@router.get("/blocked", response_model=BlockedOrigins)
+async def blocked_origins(session_id: str = Query()) -> BlockedOrigins:
+    """Origins the browser was stopped from navigating to; blocked subresources are not listed."""
+    _require_session(session_id)
+    return BlockedOrigins(session_id=session_id, origins=await _blocked(session_id))
+
+
+@router.post("/approve-origin", response_model=BlockedOrigins)
+async def approve_origin(body: ApproveOriginRequest) -> BlockedOrigins:
+    """Record G0 for a blocked origin and allow it in the open browser; the tester then navigates again.
+
+    Returns the origins still blocked.
+    """
+    _require_session(body.session_id)
+    try:
+        listed = await runner_client.blocked_origins(body.session_id)
+    except runner_client.RunnerError as exc:
+        raise ApiError(503, "runner_unavailable", "the Runner is not reachable") from exc
+    if body.origin not in listed:
+        raise ApiError(409, "origin_not_blocked", f"the browser was not blocked from {body.origin}")
+    if body.origin not in gates.approved_origins(body.session_id):
+        gates.record("G0", body.session_id, origin=body.origin)
+    try:
+        await runner_client.allow_origins(body.session_id)
+    except runner_client.RunnerError as exc:
+        raise ApiError(503, "runner_unavailable", "approved, but the open browser could not be told") from exc
+    return BlockedOrigins(session_id=body.session_id, origins=await _blocked(body.session_id))
 
 
 @router.get("/events/{job_id}", response_model=SseEvent, responses=_SSE_RESPONSES)

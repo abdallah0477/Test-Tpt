@@ -9,8 +9,8 @@ port 8100, reachable only on the internal compose network. Uses the shared
 
 | File | What it does |
 | --- | --- |
-| `app/api.py` | FastAPI: `GET /health`, `POST /inspect`, `POST /reinspect`, `POST /verify_locators`, `POST /close`, `GET /events` |
-| `app/worker.py` | One worker thread, FIFO queue, one job at a time; owns the browser and one context per session; origin allowlist |
+| `app/api.py` | FastAPI: `GET /health`, `POST /inspect`, `POST /reinspect`, `POST /inspect_current`, `GET /blocked`, `POST /allow_origins`, `POST /verify_locators`, `POST /close`, `GET /events` |
+| `app/worker.py` | One worker thread, FIFO queue, one job at a time; owns the browser and one context per session; origin allowlist; keeps the browser usable by hand while idle |
 | `app/inspect_page.py` | One inspection: load, extract, locators, screenshot, crops; failure states |
 | `app/verify_page.py` | One locator check: load the page, count each locator; nothing is clicked or typed |
 | `app/extract.py` | Deterministic JS extraction of interactive elements into Findings |
@@ -26,13 +26,31 @@ port 8100, reachable only on the internal compose network. Uses the shared
   context (created on first use), so cookies from a manual login in the noVNC view
   are kept. `409` if the `job_id` is already known; `422` for an unsafe `job_id`
   (allowed: `[A-Za-z0-9_-]{1,64}`).
+- `POST /inspect_current` takes an `InspectRequest` with `current_page: true` and no `url`. Nothing is
+  loaded: the newest open tab of the session's context is inspected as it is, and the result names its
+  address (`current_page: true` in `InspectionResult`; the backend checks that origin before storing).
+  An empty or error tab, an unapproved origin, or no open page gives `unreachable` with no Findings.
+- `GET /blocked?session_id=...` returns `contracts.BlockedOrigins`: origins a **tab navigation** was
+  blocked for and that are not allowed yet. Blocked subresources and frames are not listed.
+- `POST /allow_origins` takes `contracts.AllowOriginsRequest` and replaces the open context's allow-list
+  (`{"session_id", "applied"}`); it is queued behind running jobs. The tester then navigates again.
 - `POST /verify_locators` takes a `contracts.VerifyLocatorsRequest` (`vfy_` job id) and writes a
-  `contracts.LocatorCheckResult` to `out/{job_id}/result.json`, then `DONE`.
+  `contracts.LocatorCheckResult` to `out/{job_id}/result.json`, then `DONE`. With `current_page: true`
+  (Story 6.8) nothing is loaded or reloaded: the locators are counted on the newest open tab, and
+  `final_url` is its address (the backend checks it before recording). An empty or error tab, an
+  unapproved origin, or no open page gives `unreachable` with no counts.
 - `POST /close` takes `contracts.CloseRequest` and returns `{"session_id", "closed"}`.
 - `GET /events?job_id=...` streams `contracts.SseEvent` envelopes
   (`job_queued`, `job_progress` with steps `load`, `extract`, `locators`,
   `screenshot`, then `job_done` or `job_failed`). Recent events are replayed to a
   client that connects late. Without `job_id`, all jobs are streamed.
+
+## Hand use between jobs
+
+The tester clicks, types and submits in the noVNC browser. Playwright's sync API runs route handlers
+only while the worker thread is inside a Playwright call, so the idle worker waits inside one
+(`Worker._pump`, 50 ms at a time); without it a navigation hangs until the next job. A dialog opened
+between jobs (`alert`, `confirm`) is left for the tester; a job that starts while it is open dismisses it.
 
 ## Exchange layout
 

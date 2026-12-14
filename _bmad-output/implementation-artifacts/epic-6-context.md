@@ -4,7 +4,7 @@
 
 ## Goal
 
-The tester turns one G1-approved test plan version into executable Playwright tests built on Page Object Model classes. Code is rendered from templates (no model call) and checked before anything runs: syntax, lint, an import allowlist, and locator checks against both the stored Inspection and the live page. When an approved check can't be turned into code, the tester is asked for the missing detail instead of the system guessing. The tester can swap a member to another observed locator, then approves one exact code version (G2). This covers the brief's "Test implementation" area: executable POM tests, syntax and locator validation before execution, and code review.
+The tester turns one G1-approved test plan version into executable Playwright tests built on Page Object Model classes. Code is rendered from templates (no model call) and checked before anything runs: syntax, lint, an import allowlist, and locators against both the stored Inspection and the live page. When an approved check can't be turned into code, the tester is asked for the missing detail. The tester can swap a locator, then approves one exact code version (G2). A workflow spanning several pages must be testable as one plan, from drafting through code and live verification.
 
 ## Stories
 
@@ -12,60 +12,54 @@ The tester turns one G1-approved test plan version into executable Playwright te
 - Story 6.2: Clarify checks that can't be turned into code (done)
 - Story 6.3: Static validation of generated code (done)
 - Story 6.4: Live locator verification in the Runner (done)
-- Story 6.5: Swap a locator and approve the code (G2) (next)
-- Story 6.6: Code review panel in the UI
+- Story 6.5: Swap a locator and approve the code (G2) (done)
+- Story 6.6: Code review panel in the UI (done)
+- Story 6.7: Plan a test across several pages (done)
+- Story 6.8: Generate and verify code across several pages (next)
 
 ## Requirements & Constraints
 
 - No model call in generation, not-renderable clarification, validation or review.
-- Test intent is preserved: no check is dropped or weakened. Review edits change locators only; `cases` must stay canonical-JSON identical. Changes to steps or checks are a new plan version that needs G1 again.
-- Page content is data. Actions must target exactly one element. No XPath or positional selectors.
-- Any new code version is unapproved. G2 applies to one exact version and hash.
-- G2 is refused for an old version, a hash mismatch, or unless that version's latest static **and** latest live records both passed. `execution.run` stays a stub until the execution epic.
-- Browser time (`browser_ms`) is labelled as such and shown separately from model time.
+- Test intent is preserved: no check is dropped or weakened. Locator swaps leave `cases` canonical-JSON identical; changed steps or checks mean a new plan version that needs G1 again.
+- Page content is data. Actions target exactly one element. No XPath or positional selectors.
+- Every new plan or code version is unapproved. G2 requires the latest code version, a matching hash, and that version's latest static and live records both passed. Running tests (G3/G4) is out of scope.
+- Browser time is labelled and shown apart from model time.
+
+### Multi-page code (6.8)
+
+- One page class per Inspection. Only the start page is opened with `open()`; later pages are reached by the approved steps.
+- Static validation checks every member against its own Inspection. Running will need G0 for every origin used.
+- Live verify: the Runner checks each page it can load by address, and never clicks or submits to reach a page. For a page that loading the address doesn't reproduce, the tester navigates there by hand and verifies the current page.
+- The live record passes only when every member of every page matched exactly one element.
+- Plans and code stored before must still open, keep their content hashes and approvals, and behave as one-page plans.
+- Until 6.8 lands, generating from a multi-page plan is refused (API and UI); 6.8 lifts that and leaves one-page output unchanged.
 
 ## Technical Decisions
 
-### Content and API (`/api/v1/codegen`)
+- Features never import each other; they share through stored artifacts and `utils/`. `v1/session` alone writes `session.json`; `v1/test_design` writes plans; `v1/codegen` writes code and `validation.jsonl`. Only `utils/gates` touches approvals, only `utils/runner_client` talks to the Runner, and the backend never imports Playwright.
+- Shapes that are stored or cross the Runner boundary live in `contracts/`. Findings are referenced outside their Inspection only as `{inspection_id, finding_id}`, since `f_001` repeats across Inspections.
+- Versions are append-only; the hash covers canonical JSON of `content`. New optional content fields must be omitted from stored JSON at their default (as `Member.swapped` and `more_inspection_ids` are) so old hashes and approvals hold.
+- A plan keeps `inspection_id` as the start page plus ordered `more_inspection_ids`; a precondition with a check targets the start page or is untargeted. Code content still assumes one page: a single `inspection_id` and exactly one page object.
+- The Runner keeps one long-lived inspection context per Session, so manual login and hand navigation persist there, and the newest open tab can be captured without navigating (as "Inspect current page" does). It runs one job at a time and aborts requests outside the G0-approved origins. A blocked top-level navigation is offered to the tester for approval, after which they repeat it. Test runs get fresh contexts.
+- `.py` files are rendered from content and never the source of truth; generated code imports only `pytest`, `playwright.sync_api`, `re` and its page modules, emits no fixtures, and is never imported or executed by the backend.
 
-- `TestCodeContent {tp_id, plan_version, inspection_id, page_objects (exactly one), cases}`; `PageObject {class_name, module, url, members}`; `Member {name, finding: FindingRef, strategy, args}` (names unique). `.py` files are rendered from content by `utils/code_render.render_code`, never the source of truth.
-- `POST /code {tp_id, version}`: gated by `codegen.generate`; 201 new, 200 with `changed: false` when built content equals the latest. Refusals: 403 `gate_not_satisfied`, 409 `not_renderable` (`details.items: [{tc_id, path}]`), 422 `no_locator`.
-- `GET /code/{code_id}[?version=n]` and `GET /code?tp_id=` (list of 0 or 1, latest) return `TestCodeVersion {code_id, version, versions, session_id, created_at, created_by, derived_from, restored_from, content_sha256, content, files: [{path, text}], warnings: [{code, member, finding_id, message}], changed}`. `no_unique_locator` warnings are recomputed on read. There is no locator `expr` or match count in this shape; they live on the Finding's candidates in the Inspection.
-- `POST /code/{code_id}/validate {version}`: synchronous static run, returns the new record (no job, no SSE).
-- `POST /code/{code_id}/verify {version}`: 202 `{job_id: vfy_...}`, or 403 without G0 (a failed `gate` record is still appended). `GET /events/{job_id}` streams SSE; `job_done` has `result_kind "validation"`, `result_id` = code_id, `result_version`. `job_done` does **not** mean it passed; re-read the records.
-- `GET /code/{code_id}/validation[?version=n]` returns `{version, static, live}`: latest record of each, or null.
-- One code artifact per plan. `v1/codegen` is its writer; store allocates versions and hashes, with `expected_version` for optimistic concurrency.
+### Codegen behaviour to preserve
 
-### Validation records
-
-- `artifacts/test_code/{code_id}/validation.jsonl`, appended only by `v1/codegen`.
-- `ValidationRecord {code_id, version, content_sha256, kind: "static"|"live", passed, problems, checked_at, counts: [{member, match_count}]|null, final_url|null, browser_ms|null}`; `passed == (no problems)`. The last three are null on static records.
-- `ValidationProblem {file?, line?, rule, message, member?}`. Static rules: `syntax`, ruff codes, `ruff_unavailable`, `allowlist`, `locator`. Live rules: `locator_live`, `unreachable`, `timeout`, `runner_error`, `gate` (only `locator_live` carries file, line and member).
-- `validate.latest_record(code_id, version, kind)`: the last appended line wins.
-- `POST /code` statically validates each newly appended version before responding; failure does not block it. Static `locator` requires the member's `(strategy, args)` among its Finding's stored candidates with `match_count == 1`.
-- Live passes only if the page loaded and every member counts exactly 1 (a redirected page where all still match passes; a version with no members passes once loaded). If the backend stops mid-job no record is written, so an earlier one stays latest. A live pass can go stale if the site changes; G2 reads only the latest record.
-
-### For 6.5
-
-- `PUT /code/{code_id}/members/{member} {strategy, args}` with `If-Match: <version>` accepts only a candidate of that member's Finding in the source Inspection. The new version is unvalidated and unapproved. The existing plan edit route shows the `If-Match` pattern (428 missing, 400 invalid).
-- Swaps are not yet carried across plan versions: generation from a newer plan version must keep them for Findings still targeted, and the "unchanged" comparison must account for them.
-- `POST /code/{code_id}/approve {version, content_sha256}` records `Gate.G2` through `gates.record` with a `test_code` `VersionRef`. Plan approval is the model (409 `version_conflict`, `content_mismatch`). Only `utils/gates.py` reads or writes approvals.
-
-### Testing
-
-- Run the backend suite in Linux/Docker (`python:3.12-slim`): native Windows hits a pre-existing `store._fsync_dir` `PermissionError`.
+- API under `/api/v1/codegen`: generate (needs G1), `validate`, `verify` (job with `vfy_` id; `job_done` does not mean passed), `validation`, member swap (with `If-Match`), `approve`. One code artifact per plan.
+- Members are addressed by name alone in the swap route, so names must stay unambiguous across page classes.
+- Swaps survive regeneration, matched by the same FindingRef.
+- Live verify requires G0 for the Inspection's `final_url`; validation readers take the latest appended record of each kind. A redirected page passes if all members still match.
+- Open design point: how one live record is assembled from several load-by-address and current-page checks is not yet decided.
+- Test the backend in Linux/Docker; native Windows hits a pre-existing `PermissionError` in the store.
 
 ## UX & Interaction Patterns
 
-- Code panel next to the Test plan panel. Generate is enabled only when the latest plan version has G1; `not_renderable` opens the plan's clarification panel.
-- No approval read endpoint exists, and `TestCodeVersion` carries no approval state. The plan panel knows G1 only from the approve response held in local state (lost on reload); 6.6 has to account for this for both G1 and G2.
-- 6.2 clarification: `/clarify` asks open assumptions first, then unrenderable checks. For the latter, `job_done` is `result_kind "clarification_turn"`, `result_id` = `clr_` id, and the turn (`reason: not_renderable`) is already stored: refresh turns. The current UI passes `result_id` to `addTurn` as a response id, and disables Clarify when no assumption is open; both must change. The answer is the exact text to look for and creates a new plan version needing G1. A skipped check keeps generation at 409 until the plan is edited.
-- 6.4: show live counts from `live.counts` and `browser_ms`; surface failures without a member (unreachable, timeout, runner, gate) from `problems`, including the redirect message asking for manual sign-in in the visible browser.
-- Also: read-only file tabs with line numbers; members table with Finding links, locator `expr`, stored and live counts, and a swap dropdown of the Finding's candidates; Validate and Verify actions (SSE progress for Verify); problems linked to file and line; version picker; Approve locked until both checks pass for the version shown.
-- TypeScript types are generated, never hand-edited: `schema.d.ts` needs regenerating (`npm run gen:types`), as it has no codegen routes yet.
+- The Code panel sits directly below the Test plan panel: version picker, read-only file tabs, members table (Finding link, locator, stored and live counts, swap dropdown), Validate, Verify on page, problems linked to file and line, Approve locked until both checks pass.
+- Generate is enabled only when the latest plan version is approved; a not-renderable refusal starts clarification in the plan panel. Approval and unrenderable state come from the API, so they survive reload.
+- Finding mentions are clickable links with no dangling ones; a Finding on another page must link to it and switch page.
+- UI types are generated (`npm run gen:types`), never hand-edited (on Windows, revert any `frontend: file:../..` dependency it adds under `tools/typegen`). Plain CSS, no component library.
 
 ## Cross-Story Dependencies
 
-- Depends on Epics 1 to 5: stored Inspection and candidates, Runner, G0, G1-approved plan, plan edit and clarification flows.
-- 6.5 before 6.6 (the panel needs the swap and approve endpoints).
-- Out of scope: running tests (G3/G4, execution epic), repairs (maintenance epic), diff and restore of code versions (versioning epic).
+- Depends on Epics 1 to 5: inspection, manual login, Scope, clarification, G0, plan drafting, editing and G1.
+- 6.8 builds on 6.1 to 6.6 (codegen) and 6.7 (multi-page plans, hand navigation, current-page capture, origin approval), and must land before Epic 7 (execution). Repairs, and diff or restore of versions, belong to later epics.

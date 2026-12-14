@@ -14,6 +14,7 @@ lower-cased with small normalizations (sign in / log in -> login, e-mail -> emai
 """
 
 import re
+from collections.abc import Sequence
 
 from contracts import Finding, Inspection, Session
 from contracts.models import Model
@@ -104,13 +105,17 @@ def containers(inspection: Inspection | None) -> list[str]:
     return seen
 
 
-def compute(session: Session, inspection: Inspection | None) -> ConfidenceReport:
+def compute(
+    session: Session, inspection: Inspection | None, pages: Sequence[Inspection] = ()
+) -> ConfidenceReport:
+    """`pages` are the Inspections of the Session's page list (6.7): the goal may name any of their elements."""
     answers = [t.answer for t in session.clarification if t.answer]
     text = " ".join([session.current_goal or "", *answers])
     tokens = words(text)
     vocabulary: set[str] = set()
     known_ids: set[str] = set()
-    for finding in inspection.findings if inspection else []:
+    inspections = {i.inspection_id: i for i in (inspection, *pages) if i is not None}.values()
+    for finding in (f for i in inspections for f in i.findings):
         vocabulary |= _finding_vocabulary(finding)
         known_ids.add(finding.finding_id)
 
@@ -124,7 +129,7 @@ def compute(session: Session, inspection: Inspection | None) -> ConfidenceReport
     signals = ConfidenceSignals(
         has_goal=bool(session.current_goal),
         references=bool(matched),
-        scope_non_empty=bool(session.scope.refs),
+        scope_non_empty=bool(session.scope.refs or session.pages),
         names_action=any(t in ACTION_VERBS for t in tokens),
         open_ambiguities=sum(1 for t in session.clarification if t.answer is None and not t.skipped),
     )
@@ -140,7 +145,7 @@ def compute(session: Session, inspection: Inspection | None) -> ConfidenceReport
         signals=signals,
         matched_terms=matched,
         unmatched_mentions=list(dict.fromkeys(unmatched)),
-        containers=containers(inspection),
+        containers=list(dict.fromkeys(c for i in inspections for c in containers(i))),
     )
 
 

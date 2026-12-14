@@ -64,6 +64,11 @@ class TestPlanSummary(Model):
     latest_version: int
     created_at: UtcDatetime = Field(description="When the latest version was written")
     inspection_id: str
+    more_inspection_ids: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description="The plan's further pages (Story 6.7); absent for a one-page plan",
+    )
     goal: str | None = None
     case_count: int
     assumption_count: int = Field(description="Preconditions and expected results still labelled assumption")

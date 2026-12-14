@@ -1,4 +1,4 @@
-// The page object's members: which Finding each one locates, with which locator, how often it
+// The members of every page object: which Finding each one locates, with which locator, how often it
 // matched (when observed and on the live page), and a choice among that Finding's candidates.
 import type { LocatorCandidate, Member, ValidationRecord } from '../../api/types'
 import { FindingLink } from '../assistant/ResponseSections'
@@ -13,9 +13,8 @@ function identity(locator: Locator): string {
 }
 
 interface MembersTableProps {
+  /** The members of every page, in page order. */
   members: Member[]
-  /** The Inspection the code was generated from: candidates are only used when it is the shown one. */
-  inspectionId: string
   live: ValidationRecord | null
   /** False for an older version: the locators are shown but can't be changed. */
   editable: boolean
@@ -23,9 +22,19 @@ interface MembersTableProps {
   onSwap: (member: string, locator: Locator) => void
 }
 
-export function MembersTable({ members, inspectionId, live, editable, busy, onSwap }: MembersTableProps) {
-  const inspection = useFindingLinks()
-  if (members.length === 0) return <p className="muted">This page object has no members.</p>
+export function MembersTable({ members, live, editable, busy, onSwap }: MembersTableProps) {
+  const links = useFindingLinks()
+  if (members.length === 0) return <p className="muted">This code has no members.</p>
+
+  /** The member's Finding, from the shown Inspection or from another page of the plan. */
+  function findingOf({ finding }: Member) {
+    const findings =
+      finding.inspection_id === links.inspectionId
+        ? links.findings
+        : links.others?.find((o) => o.inspectionId === finding.inspection_id)?.findings
+    return findings?.find((f) => f.finding_id === finding.finding_id)
+  }
+
   return (
     <div className="members-scroll">
       <table className="members-table">
@@ -42,11 +51,7 @@ export function MembersTable({ members, inspectionId, live, editable, busy, onSw
         </thead>
         <tbody>
           {members.map((member) => {
-            const finding =
-              inspection.inspectionId === inspectionId
-                ? inspection.findings.find((f) => f.finding_id === member.finding.finding_id)
-                : undefined
-            const candidates = rankLocators(finding?.locators ?? [])
+            const candidates = rankLocators(findingOf(member)?.locators ?? [])
             const current = candidates.findIndex((c) => identity(c) === identity(member))
             const expr = candidates[current]?.expr ?? `${member.strategy} ${JSON.stringify(member.args)}`
             const count = live?.counts?.find((c) => c.member === member.name)?.match_count

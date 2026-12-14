@@ -736,20 +736,176 @@ As a tester, I want a Code panel next to the Test plan panel, so that I can gene
 - browser time labelled separately from model time;
 - a version picker, and an Approve button that stays locked until both checks pass for the version shown.
 
-**Build order:** 6.1 → 6.2 → 6.3 → 6.4 → 6.5 → 6.6. Running tests (G3/G4) belongs to the execution epic, repairs to the maintenance epic, and diff/restore of code versions to the versioning epic.
+### Story 6.7: Plan a test across several pages
+
+Added after checking the plan against the brief ("a limited set of pages and workflows"): a plan could use the Findings of only one Inspection, so a test could check the next page but not click or fill anything on it. This takes up the PRD's optional FR-9, tester-driven exploration.
+
+As a tester,
+I want to inspect each page of a workflow and build one test plan across them,
+So that my tests can act on every page the workflow goes through.
+
+**Acceptance Criteria:**
+
+**Given** a page I reached by hand in the Runner browser, such as the second step of a form
+**When** I click "Inspect current page"
+**Then** the Runner inspects the page as it is shown, without loading it again, and it is stored as a new Inspection of the Session
+**And** if the page's origin has no G0, nothing is inspected until I approve it
+**And** when the browser blocks me from going to another site, the UI shows that address and offers to approve it
+
+**Given** a Scope on one Inspection
+**When** I click "Add page to plan" and then choose a Scope on another Inspection
+**Then** the Session keeps one Scope per page, in order, each still bound to one Inspection (AD-11), and the first is the start page
+**And** I can see and remove the pages in the plan
+
+**Given** a plan with two or more pages
+**When** it is drafted, edited or clarified
+**Then** every step and expected result cites a Finding in one of those Scopes, the model is told which page each Finding belongs to, and the 5.1, 5.2 and 5.6 rules apply to each Finding using its own Inspection
+**And** if the Findings don't fit the prompt budget (NFR-2), the tester is told to narrow a Scope and nothing is silently dropped
+
+**Given** a multi-page plan
+**When** I try to generate code before 6.8 is built
+**Then** I am told it isn't supported yet, and nothing is generated
+
+**Given** test plans stored before this story
+**When** they are loaded
+**Then** they still open, keep their content hashes and approvals, and behave as one-page plans
+
+### Story 6.8: Generate and verify code across several pages
+
+As a tester,
+I want code generated from a multi-page plan and its locators checked on every page,
+So that I can approve a test of the whole workflow.
+
+**Acceptance Criteria:**
+
+**Given** a G1-approved multi-page plan version
+**When** code is generated
+**Then** there is one page class per Inspection, only the start page is opened with `open()`, and later pages are reached by the approved steps
+**And** static validation checks every member against its own Inspection, and running it will need G0 for every origin used
+
+**Given** the live locator check
+**When** I verify a code version
+**Then** the Runner checks each page it can load by its address, and never clicks or submits anything to reach a page
+**And** for a page that loading the address doesn't reproduce, I go to it by hand in the Runner browser and verify the current page
+**And** the live record passes only when every member of every page matched exactly one element
+
+**Given** test plans and code stored before this story
+**When** they are loaded
+**Then** they still open, keep their content hashes and approvals, and behave as one-page plans
+
+**Build order:** 6.1 → 6.2 → 6.3 → 6.4 → 6.5 → 6.6 → 6.7 → 6.8, both before Epic 7. Running tests (G3/G4) belongs to the execution epic, repairs to the maintenance epic, and diff/restore of code versions to the versioning epic.
 
 ## Epic 7: Run approved tests and review the results
 
-The tester approves one exact code version (G3), watches it run in the Runner's visible browser, and sees pass/fail results, screenshots and failure details. They can give feedback, revise the tests through the plan and code approvals, and approve a rerun (G4). Real application failures stay visible and are never auto-revised.
-**Covers:** P2-Execution (rubric "Execution and review", 4 pts); demo steps "approve execution; inspect results; provide feedback; revise and rerun". **Uses:** AD-6 (G3, G4), AD-13, AD-17, AD-18 (timings), AD-19 (run jobs), AD-20 (fresh context per test).
+The tester approves one exact code version (G3), watches it run in the Runner's visible browser, and sees pass/fail results, screenshots and failure details. They can give feedback, accept a revision the assistant proposes, and approve a rerun (G4). Real application failures stay visible and are never auto-revised.
+**Covers:** P2-Execution (rubric "Execution and review", 4 pts); demo steps "approve execution; inspect results; provide feedback; revise and rerun". **Uses:** AD-6 (G3, G4), AD-7 (validated JSON), AD-13, AD-17, AD-18 (timings), AD-19 (run jobs), AD-20 (fresh context per test).
 **Depends on:** Epics 1–6. No later epic is needed.
-Open question to settle when its stories are written: credentials for test runs on login-protected pages (deferred by AD-20).
+
+Self-check against the brief: "explicit approval before executing generated tests" → 7.1 (G3); "Execute approved tests in an isolated runner with a visible browser" → 7.1; "Show pass/fail results, screenshots, and failure details" → 7.1, 7.5; "Support user feedback, test revision" → 7.3; "and approved reruns" → 7.4; "do not weaken assertions or change test intent" → 7.3; "Display model response time separately from browser/test execution time" → 7.5. Decided with the tester: the local model proposes revisions from the tester's feedback, and a run can reuse the tester's manual login, which closes the credentials question AD-20 deferred.
+
+### Story 7.1: Approve execution and run the code in the Runner (G3)
+
+As a tester,
+I want to approve one exact code version and watch its tests run,
+So that only code I reviewed runs, and I get evidence of what happened.
+
+**Acceptance Criteria:**
+
+**Given** `contracts/`
+**When** this story lands
+**Then** it holds `RunTestsRequest` and `RunResult {run_id, code_id, version, content_sha256, status, cases, browser_ms, started_at}`, where each case is `{tc_id, test_name, status: passed|failed|error|timeout, duration_ms, failed_at, message, stack, screenshot, trace}`
+
+**Given** a code version with G2
+**When** the tester calls `POST /api/v1/execution/approve {code_id, version, content_sha256}`
+**Then** G3 is recorded through `gates.record`, and it is refused for an old version or a hash mismatch
+
+**Given** `POST /api/v1/execution/runs {code_id, version}`
+**When** the run is requested
+**Then** `gates.require("execution.run")` is implemented and answers 403 unless the version's latest static and live records both passed, G2 and G3 exist for it, and every origin it uses has G0
+**And** the backend writes the rendered files and a `manifest.json` (hash, allowed origins) to `tests/{run_id}/`, which is never changed afterwards
+
+**Given** the Runner receives the job
+**When** it runs it
+**Then** it refuses a manifest hash that doesn't match, and runs pytest in a subprocess with a Runner-owned `conftest.py`: a fresh browser context per test, the origin allowlist, headed Chromium visible through noVNC, and the per-test timeout from config `execution.test_timeout_ms` (the job timeout grows with the number of tests)
+
+**Given** the tests finish, pass or fail
+**When** the backend sees `DONE`
+**Then** it stores `runs/{run}/run.json` once, with its screenshots and traces
+**And** every test has a screenshot taken at its end; a failed test also names the step or check that failed, in plan words, with the error message and stack
+**And** a crashed or timed-out job stores a failed run with the reason, never an empty result
+**And** the backend never imports or executes the generated code
+
+### Story 7.2: Reuse the manual login for a run
+
+As a tester, I want a run to start already signed in when I choose to, so that I can test pages behind a login without giving the assistant my credentials. An opt-in on the run request, off by default, makes the Runner copy the cookies and local storage of the Session's inspection context into each test's fresh context, through the Runner's `conftest.py` only (AD-20). The copy stays in memory: it is never written to `data/`, the exchange volume or a log. Playwright traces record cookies, so a run that reuses the login keeps no trace. The run record stores that the login was reused, never its contents. With no signed-in inspection context, the run is refused with a message that says to sign in first.
+
+### Story 7.3: Give feedback and get a proposed revision
+
+As a tester, I want to comment on a result and have the assistant propose a revised test case, so that I can fix a wrong test without rewriting it. `POST /api/v1/execution/runs/{run}/feedback {tc_id, text}` appends to `feedback.jsonl`. `POST /api/v1/test_design/plans/{tp_id}/revise {run_id, tc_id}` runs the agent loop with that case, its result, the feedback and the Findings in Scope, as data blocks, and validates the draft with 5.1's rules. The proposal is shown next to the current case, with every changed step and check marked. The tester accepts, edits or discards it. Accepting saves a new plan version through 5.2; a changed or new expected result is an `assumption` until confirmed. The new version then needs G1, generation, validation, G2 and G3 before it can run. No revision happens without feedback from the tester, and a failed run never changes a test by itself. Every model attempt has a usage record.
+
+### Story 7.4: Approve a rerun (G4)
+
+As a tester, I want to approve running a version again, all of it or chosen tests, so that nothing reruns without my approval. A rerun of a code version that has already run calls `gates.require("execution.rerun")`, which needs a G4 recorded for that rerun; one approval allows one run. The request names the test cases to run, and defaults to all. Each run is stored separately, and earlier results never change.
+
+### Story 7.5: Run and results panel in the UI
+
+As a tester, I want a Run panel under the Code panel, so that I can approve, watch and review runs in one place. It has:
+- "Approve to run (G3)" and "Run tests", each enabled only when its preconditions hold, and "Approve rerun (G4)";
+- the "reuse my login" option;
+- progress over SSE and the live browser view;
+- per-test pass/fail, duration, screenshot and failure details, with a trace download when there is one;
+- a list of earlier runs;
+- a feedback box per test, and the proposed revision with accept, edit and discard;
+- browser time labelled separately from model time.
+
+**Build order:** 7.1 → 7.2 → 7.3 → 7.4 → 7.5.
 
 ## Epic 8: Repair tests after the page changes
 
-At the tester's request the modified page is rescanned and compared with the stored Inspection. Changes are flagged and evidence-backed locator repairs are proposed, approved (G5) and applied to locators only, never to steps or assertions. An ambiguous match becomes a question to the tester. The affected tests are then rerun.
+At the tester's request the modified page is rescanned and compared with the stored Inspection. Changes are flagged, evidence-backed locator repairs are proposed, explained, approved (G5) and applied to page objects only, never to steps or assertions. An ambiguous match becomes a question to the tester. The affected tests are then rerun.
 **Covers:** P2-Maintenance (rubric "Assisted maintenance", 4 pts); demo steps "rescan the modified website, identify a locator change, approve a proposed repair, rerun the affected test" and the ambiguous-change clarification. **Uses:** AD-6 (G5), AD-11 (fingerprint matching), AD-15 (new origin needs G0), AD-17.
 **Depends on:** Epic 7 for the rerun. No later epic is needed.
+
+Self-check against the brief: "On a user-requested rescan, compare stored inspection data with the modified page" → 8.2; "Flag changes and propose evidence-backed locator repairs" → 8.2, 8.3; "clarify ambiguous matches" → 8.4; "Apply approved repairs while preserving test intent" → 8.5; "explicit approval before applying maintenance changes" → 8.5 (G5). Decided with the tester: the local model explains each flagged match, and code alone picks the candidates. The TA's example site (automationexercise.com) can't be modified by us, so a small local site with two versions is added for this epic's tests and the demo (8.1).
+
+### Story 8.1: Local demo site with an original and a modified version
+
+As the team,
+We want a small site we control, in two versions,
+So that page changes can be tested and demonstrated the same way every time.
+
+**Acceptance Criteria:**
+
+**Given** `docker compose up`
+**When** the `demo-site` service starts
+**Then** it serves an original and a modified version of a login page and its success page as static files, at two addresses the Runner can reach, with published ports on `127.0.0.1` only
+
+**Given** the two versions
+**When** they are compared
+**Then** the modified one has at least one renamed or moved locator with a single clear match, one element that now has two plausible matches, one removed element, and unchanged elements
+**And** the README lists each difference and what the assistant is expected to do with it
+
+### Story 8.2: Rescan and compare the fingerprints
+
+As a tester, I want to rescan the changed page and see what moved, so that I know which tests are affected. The rescan is a new Inspection made the usual way, one for each page the code uses (6.7, 6.8); a new origin needs its own G0, and the stored Inspection is never changed. `POST /api/v1/maintenance/rescans {code_id, version, inspection_id}` compares the two with one scoring function over the fingerprints (AD-11), using `[matching] margin` and `threshold` from config. Each member of the code is reported as `unchanged`, `changed` (one clear match, with a new locator), `ambiguous` or `missing`, with the old and new attributes, the scores and the affected test cases. Elements that are only new are listed separately. No model is called. The result is stored as version 1 of a repair (`rep_` id) under `artifacts/repair/`.
+
+### Story 8.3: Explain each proposed match
+
+As a tester, I want a short explanation of each flagged match, so that I can judge the evidence faster. For each `changed` or `ambiguous` member, the assistant gets the old element, the scored candidates and their differences as data blocks, and returns a validated explanation that cites only those elements and exact attribute values (retry, then block, as in FR-17). It never picks, reorders or rescores a candidate. A blocked or unavailable explanation leaves the code-built evidence in place and the repair usable. Every call has a usage record and badge.
+
+### Story 8.4: Ask the tester about ambiguous matches
+
+As a tester, I want to be asked when more than one element could be the old one, so that the assistant never guesses. Each `ambiguous` member becomes a question showing the candidates side by side with their screenshot crops. The answer is one candidate or "none of these", and it is saved as a new repair version. A skipped or unanswered question leaves that member unrepaired, and its tests are listed as still affected.
+
+### Story 8.5: Approve a repair and apply it (G5)
+
+As a tester, I want to approve a proposed repair before anything changes, so that my tests keep their meaning. `POST /api/v1/maintenance/repairs/{rep_id}/approve {version, content_sha256}` records G5, and `gates.require("maintenance.apply")` is implemented. Applying writes a new test_code version that changes only `page_objects`: the repaired members' locators, their Finding references to the new Inspection, and the page's `open()` address when it moved. `cases` must be canonical-JSON identical to the source version, and apply checks this (AD-17). A step or check that no longer fits the page is flagged for a plan edit and is never changed here. The new version counts as G2-reviewed, but needs static and live validation and G3 before the affected tests are rerun (7.4).
+
+### Story 8.6: Maintenance panel in the UI
+
+As a tester, I want a Maintenance panel, so that I can rescan, review and repair in one place. It has a field for the modified page's address, the list of members grouped by result, old and new element side by side with scores and explanation, the ambiguity questions, the list of affected tests, "Approve repair (G5)", and links to the new code version and its Run panel.
+
+**Build order:** 8.1 → 8.2 → 8.3 → 8.4 → 8.5 → 8.6.
 
 ## Epic 9: See history and cost
 
@@ -757,10 +913,69 @@ The tester compares two versions of a test plan or of test code as text, restore
 **Covers:** P2-Versioning (rubric "Versioning and visibility", 2 pts); demo steps "a difference between artifact versions, and restoration of an earlier version". **Uses:** AD-4, AD-5 (versions, restore), AD-9, AD-18 (averages).
 **Depends on:** Epics 5 and 6. It does not need Epic 7 or 8.
 
+Self-check against the brief: "Store versions of test cases and code" → already done by 5.1 and 6.1; "show text differences" → 9.1; "restore an earlier version" → 9.2; "Display per-call token usage and response time" → done by 3.5; "plus a session or page-level average response time" → 9.3.
+
+### Story 9.1: Compare two versions as text
+
+As a tester,
+I want to see what changed between two versions of a plan or of its code,
+So that I can tell what I would be approving or restoring.
+
+**Acceptance Criteria:**
+
+**Given** a test plan or test code with two or more versions
+**When** the tester calls `GET /api/v1/versions/{kind}/{id}/diff?from=a&to=b`
+**Then** `v1/versions` returns a line diff computed by code: pretty-printed canonical JSON of `content` for a plan, and the rendered `.py` files for code (AD-5)
+**And** identical versions say so, and an unknown kind, id or version answers 404
+
+**Given** `GET /api/v1/versions/{kind}/{id}`
+**When** the tester lists the versions
+**Then** each shows its number, time, creator, what it was derived from, what it was restored from, and its approvals
+
+### Story 9.2: Restore an earlier version
+
+As a tester, I want to restore an earlier version, so that I can go back without losing history. `POST /api/v1/versions/{kind}/{id}/restore {version}` (`If-Match` on the latest number) appends a new version with `restored_from`. The restored version has no approvals and, for code, no validation results, so every gate applies again.
+
+### Story 9.3: Average model response time
+
+As a tester, I want the average model response time for my session and for each page, so that I know what the assistant costs in time. The averages come from the model call records, grouped by session and by `inspection_id`, count only fresh calls (`reused == false`), show the number of calls behind each, and never include browser time (AD-18).
+
+### Story 9.4: History panel in the UI
+
+As a tester, I want a History view for plans and code, so that I can browse versions, compare two of them with added and removed lines marked, and restore one. The usage panel shows the session and page averages.
+
+**Build order:** 9.1 → 9.2 → 9.3 → 9.4.
+
 ## Epic 10: Package the final submission
 
 A grader can set the system up and check it: setup instructions, architecture and limitations, model and resource configuration with rate limits, approved test cases and generated code, run evidence, model usage logs, and a demo script covering the whole required sequence.
 **Covers:** rubric "Integration and code defense" (2 pts) and the brief's Phase 2 submission list. The optional creative bonus is written up here (candidate: the embedded live browser view).
 **Depends on:** Epics 1–9.
 
-Epics 7–10 are an approved list only. Their stories are written one epic at a time, before each is built.
+### Story 10.1: Setup, architecture and limitations
+
+As a grader,
+I want to set the system up from the written steps and understand how it works,
+So that I can run it and judge it.
+
+**Acceptance Criteria:**
+
+**Given** a clean clone on another machine
+**When** the README is followed
+**Then** the whole Phase 2 workflow runs, including the demo site
+
+**Given** `docs/design-document.md` and `docs/resources.md`
+**When** they are read
+**Then** they describe the system as built: components, gates, validation, data layout, model configuration, hardware, measured times and tokens for the Phase 2 model calls, rate limits, reused versus fresh results, and known limitations
+**And** they explain how to read a generated test and where each part of the assistant lives
+**And** the design document says what changed in the architecture since Phase 1, including any change made after the Week 9 feedback, and why
+
+### Story 10.2: Evidence package
+
+As a grader, I want saved examples of real output, so that I can check the work without rerunning it. It holds approved test cases, the generated code, run results with screenshots, a repair with its evidence, and model usage logs, produced by the real system against the TA's example site (https://automationexercise.com/) and the demo site, with no secrets or cookies.
+
+### Story 10.3: Demo script and rehearsal
+
+As the team, we want a demo script for the brief's required sequence, so that nothing is missed in the discussion. It covers inspect, approve test cases, review code, approve execution, results, feedback, revise and rerun, rescan, locator repair and rerun, the ambiguous change, a version difference and a restore, plus the creative bonus: what it is, the problem it solves and how to see it work. Every step is rehearsed on a clean setup, and also tried on a site we didn't build, because the discussion uses a different site. A short recording of the end-to-end run is saved for the submission.
+
+**Build order:** 10.1 → 10.2 → 10.3.

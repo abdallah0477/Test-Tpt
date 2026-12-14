@@ -6,10 +6,10 @@ importing or executing it. Every check runs (no early stop); each finding is a p
     1. syntax     ast.parse per file
     2. ruff       `ruff check --isolated --no-cache --output-format json` (default rules); a missing,
                   hung or crashing ruff is one `ruff_unavailable` problem, never a pass
-    3. allowlist  imports only re / pytest / playwright.sync_api / pages.<page module>; no forbidden
+    3. allowlist  imports only re / pytest / playwright.sync_api / pages.<generated page module>; no forbidden
                   names (os, subprocess, eval, ...) and no dunder names or attributes
     4. locator    each member's (strategy, args) is a candidate of its Finding in the source
-                  Inspection with match_count == 1
+                  Inspection (its own page's, Story 6.8) with match_count == 1
 
 The record is appended to artifacts/test_code/{code_id}/validation.jsonl; v1/codegen is its
 only writer (AD-4).
@@ -140,14 +140,14 @@ def _dunder(name: str | None) -> bool:
     return bool(name) and len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
-def check_allowlist(path: str, text: str, page_module: str) -> list[ValidationProblem]:
+def check_allowlist(path: str, text: str, *page_modules: str) -> list[ValidationProblem]:
     """Imports, names and attributes the generated code may use. A file that doesn't parse is skipped
     here (the syntax check reports it)."""
     try:
         tree = ast.parse(text, filename=path)
     except SyntaxError:
         return []
-    allowed = ALLOWED_IMPORTS | {f"pages.{page_module}"}
+    allowed = ALLOWED_IMPORTS | {f"pages.{module}" for module in page_modules}
     problems = []
 
     def bad(node: ast.AST, message: str) -> None:
@@ -188,20 +188,23 @@ def member_line(page_text: str, name: str) -> int | None:
     return None
 
 
-def check_locators(content: TestCodeContent, inspection: Inspection) -> list[ValidationProblem]:
-    """Each member's (strategy, args) must be a stored candidate of its Finding with match_count == 1."""
-    findings = {f.finding_id: f for f in inspection.findings}
+def check_locators(content: TestCodeContent, *inspections: Inspection) -> list[ValidationProblem]:
+    """Each member's (strategy, args) must be a stored candidate, with match_count == 1, of its Finding
+    in its own page's Inspection."""
+    stored = {page.inspection_id: {f.finding_id: f for f in page.findings} for page in inspections}
     files = render_code(content)
     problems = []
     for po in content.page_objects:
         path = f"pages/{po.module}.py"
         page_text = files.get(path, "")
+        inspection_id = content.inspection_id_of(po)
         for m in po.members:
             fid = m.finding.finding_id
             line = member_line(page_text, m.name)
-            finding = findings.get(fid) if m.finding.inspection_id == inspection.inspection_id else None
+            own = m.finding.inspection_id == inspection_id
+            finding = stored.get(inspection_id, {}).get(fid) if own else None
             if finding is None:
-                message = f"Finding {fid} is not in Inspection {inspection.inspection_id}"
+                message = f"Finding {fid} is not in Inspection {inspection_id}"
             else:
                 identity = (m.strategy.value, tuple(sorted(m.args.items())))
                 match = next((c for c in finding.locators if c.identity() == identity), None)
@@ -218,10 +221,10 @@ def check_locators(content: TestCodeContent, inspection: Inspection) -> list[Val
 # ---------------------------------------------------------------- the record
 
 
-def run_checks(content: TestCodeContent, inspection: Inspection) -> list[ValidationProblem]:
+def run_checks(content: TestCodeContent, *inspections: Inspection) -> list[ValidationProblem]:
     """All four checks over the rendered files, in a temp folder that is removed afterwards."""
     files = render_code(content)
-    module = content.page_objects[0].module
+    modules = [po.module for po in content.page_objects]
     problems: list[ValidationProblem] = []
     for path, text in files.items():
         problems += check_syntax(path, text)
@@ -232,15 +235,15 @@ def run_checks(content: TestCodeContent, inspection: Inspection) -> list[Validat
             target.write_text(text, encoding="utf-8", newline="\n")
         problems += check_ruff(tmp)
     for path, text in files.items():
-        problems += check_allowlist(path, text, module)
-    problems += check_locators(content, inspection)
+        problems += check_allowlist(path, text, *modules)
+    problems += check_locators(content, *inspections)
     return problems
 
 
-def validate(code_id: str, envelope: VersionEnvelope, inspection: Inspection) -> ValidationRecord:
+def validate(code_id: str, envelope: VersionEnvelope, *inspections: Inspection) -> ValidationRecord:
     """Statically validate one stored version and append the record to its validation.jsonl."""
     content = TestCodeContent.model_validate(envelope.content)
-    problems = run_checks(content, inspection)
+    problems = run_checks(content, *inspections)
     record = ValidationRecord(
         code_id=code_id,
         version=envelope.version,

@@ -49,6 +49,7 @@ export type FindingRef = Schemas['FindingRef']
 export type Scope = Schemas['Scope']
 
 export type ScopeFilters = Schemas['ScopeFilters']
+export type BlockedOrigins = Schemas['BlockedOrigins']
 export type GoalRequest = Schemas['GoalRequest']
 export type ScopeRequest = Schemas['ScopeRequest']
 export type FilterPreviewRequest = Schemas['FilterPreviewRequest']

@@ -37,7 +37,7 @@ async function parseError(response: Response): Promise<ApiRequestError> {
 }
 
 async function request<T>(
-  method: 'GET' | 'POST' | 'PUT',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   body?: unknown,
   extraHeaders: Record<string, string> = {},
@@ -69,6 +69,11 @@ export function apiPost<T>(path: string, body?: unknown, rev?: number): Promise<
  */
 export function apiPut<T>(path: string, body: unknown, rev: number): Promise<T> {
   return request<T>('PUT', path, body, { 'If-Match': String(rev) })
+}
+
+/** DELETE with optimistic concurrency: `rev` is the Session.rev the change is based on. */
+export function apiDelete<T>(path: string, rev: number): Promise<T> {
+  return request<T>('DELETE', path, undefined, { 'If-Match': String(rev) })
 }
 
 /** True for the 409 the backend sends when the stored rev moved on. */

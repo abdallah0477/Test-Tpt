@@ -1,12 +1,13 @@
 """Prompts of v1/test_design, built with utils/prompting (AD-10).
 
 Feature-written text (instructions, task) is trusted. The Findings in Scope, the goal,
-the tester's clarification answers and the page URL go into data blocks only.
+the tester's clarification answers and the page URLs go into data blocks only.
 """
 
-from contracts import Finding, Inspection, Session, TestPlanContent
+from contracts import Session, TestPlanContent
 
 from app.utils import prompting
+from app.utils.agent_loop import LoopScope
 from app.v1.test_design import plan
 from app.v1.test_design.schemas import MAX_CASES
 
@@ -31,6 +32,20 @@ Make expected results meaningful: they must check the behaviour the goal is abou
 exists. Never invent finding_ids. Use the tester's answers in the history data as requirements."""
 
 
+PAGES_INSTRUCTIONS = """
+The Findings come from several pages of one workflow: `page` in each finding, and the pages data, say which. \
+The test starts on page 1. Steps run in order, so act on a later page only after the steps that lead to it. \
+A precondition with a check can only check an element of page 1."""
+
+
+def _pages(scope: LoopScope) -> dict:
+    """The page URL data block: one page, or the numbered list of several."""
+    urls = [p.inspection.final_url or p.inspection.requested_url for p in scope.pages]
+    if not scope.more:
+        return {"page": {"url": urls[0]}}
+    return {"pages": [{"page": n, "url": url} for n, url in enumerate(urls, start=1)]}
+
+
 def history(session: Session) -> list[str]:
     """Earlier goals and answered clarification questions, oldest first."""
     lines = [f"earlier goal: {g.text}" for g in session.goals[:-1]]
@@ -42,23 +57,24 @@ def history(session: Session) -> list[str]:
     return lines
 
 
-def plan_parts(session: Session, findings: list[Finding], inspection: Inspection) -> prompting.PromptParts:
+def plan_parts(session: Session, scope: LoopScope) -> prompting.PromptParts:
     return prompting.PromptParts(
-        instructions=INSTRUCTIONS,
+        instructions=INSTRUCTIONS + (PAGES_INSTRUCTIONS if scope.more else ""),
         task="Suggest the test cases now as JSON.",
-        inspection_id=inspection.inspection_id,
-        findings=findings,
+        inspection_id=scope.inspection.inspection_id,
+        findings=list(scope.in_scope().values()),
         goal=session.current_goal,
         history=history(session),
-        extra={"page": {"url": inspection.final_url or inspection.requested_url}},
+        extra=_pages(scope),
+        page_of=scope.page_numbers(),
     )
 
 
 # ---------------------------------------------------------------- clarification (Story 5.3)
 #
 # The precedent to mirror is v1/assistant's _start_clarification / clarification_parts /
-# clarification_check: one grounded question, LoopScope(inspection) (the whole Inspection, not
-# Scope-restricted), a check hook enforcing exactly one question.
+# clarification_check: one grounded question, a check hook enforcing exactly one question. The
+# Findings are those of the plan's page Scopes plus every Finding the plan targets (Story 6.7).
 
 PLAN_CLARIFICATION_INSTRUCTIONS = (
     "One item of the test plan is still an assumption: it has not been confirmed. Ask the tester exactly ONE "
@@ -70,17 +86,19 @@ PLAN_CLARIFICATION_INSTRUCTIONS = (
 
 
 def plan_clarification_parts(
-    item: plan.OpenAssumption, content: TestPlanContent, inspection: Inspection
+    item: plan.OpenAssumption, content: TestPlanContent, scope: LoopScope
 ) -> prompting.PromptParts:
     check = item.item.check
     target = item.item.target
     return prompting.PromptParts(
         instructions=PLAN_CLARIFICATION_INSTRUCTIONS,
         task="Ask your one clarification question now as JSON.",
-        inspection_id=inspection.inspection_id,
-        findings=inspection.findings,
+        inspection_id=scope.inspection.inspection_id,
+        findings=list(scope.in_scope().values()),
         goal=content.goal,
+        page_of=scope.page_numbers(),
         extra={
+            **(_pages(scope) if scope.more else {}),
             "target_item": {
                 "tc_id": item.tc_id,
                 "path": item.path,
@@ -88,16 +106,16 @@ def plan_clarification_parts(
                 "check": check.value if check else None,
                 "attribute": item.item.attribute,
                 "value": item.item.value,
-                "finding_id": target.finding_id if target else None,
+                "finding_id": scope.model_id(target) if target else None,
             }
         },
     )
 
 
-def plan_clarification_check(item: plan.OpenAssumption):
+def plan_clarification_check(item: plan.OpenAssumption, scope: LoopScope):
     """Extra rules for the plan clarification answer: exactly one question, citing the targeted
     Finding (if any) in `refs`."""
-    target_finding_id = item.item.target.finding_id if item.item.target else None
+    target_finding_id = scope.model_id(item.item.target) if item.item.target else None
 
     def check(output) -> list[tuple[str | None, int | None, str]]:
         problems: list[tuple[str | None, int | None, str]] = []

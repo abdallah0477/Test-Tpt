@@ -7,6 +7,10 @@ Flow: POST /plans {session_id} -> {job_id} -> SSE /events/{job_id}
 
 v1/test_design is the only writer of artifacts/test_plan/ (store.append_version, AD-4, AD-5).
 It reads the Session and Inspection through utils/context and never writes session.json.
+
+A Session with a page list gets one plan across those pages (Story 6.7): each page's Scope is
+checked against its own Inspection. If the Findings don't fit the model's context, draft and
+clarify are refused (409 findings_over_budget) instead of leaving some out.
 A vague goal is refused (409 needs_clarification) instead of guessed: the client asks the
 clarification question through /api/v1/assistant/clarify, as for the Scope summary.
 
@@ -23,6 +27,7 @@ from contracts import (
     AssistantResponse,
     Basis,
     DoneData,
+    FindingRef,
     Gate,
     Inspection,
     PlanClarificationTurn,
@@ -36,9 +41,10 @@ from contracts import (
 )
 from fastapi import APIRouter, Header, Query
 
-from app.utils import agent_loop, confidence, context, gates, jobs, model_client, store
+from app.utils import agent_loop, confidence, context, gates, jobs, model_client, prompting, store
 from app.utils.agent_loop import LoopScope
 from app.utils.code_render import unrenderable
+from app.utils.config import get_config
 from app.utils.errors import ApiError
 from app.utils.events import event_response
 from app.v1.test_design import plan, prompts
@@ -71,6 +77,48 @@ async def _require_model() -> None:
     status = await model_client.startup()
     if not status.reachable:
         raise ApiError(503, "model_unavailable", status.error or "the model runtime is not reachable")
+
+
+def _plan_inspections(content: TestPlanContent) -> list[Inspection]:
+    """The stored Inspections of a plan's pages, start page first."""
+    return [Inspection.model_validate(store.read_json(context.inspection_path(i))) for i in content.inspection_ids]
+
+
+def _inspection_refs(inspections: list[Inspection]) -> list[VersionRef]:
+    return [VersionRef(kind="inspection", id=i.inspection_id, version=1) for i in inspections]
+
+
+def _require_fits(parts: prompting.PromptParts) -> None:
+    """409 when the Findings don't fit the prompt budget: nothing is left out silently."""
+    settings = get_config().models.assistant
+    _, budget = prompting.build_messages(parts, settings.num_ctx, settings.num_predict)
+    if budget.findings_omitted:
+        raise ApiError(
+            409,
+            "findings_over_budget",
+            f"{budget.findings_omitted} of {len(parts.findings)} Findings don't fit the model's context window; "
+            "narrow the Scope (of a page) and try again",
+            {"omitted": budget.findings_omitted, "included": budget.findings_included},
+        )
+
+
+def _clarify_scope(session_id: str, content: TestPlanContent) -> LoopScope:
+    """What a plan question may cite: each plan page's current Scope, plus every Finding the plan targets."""
+    session = context.load_session(session_id) if store.exists(context.session_path(session_id)) else None
+    scopes = (session.pages or [session.scope]) if session else []
+    chosen = {p.inspection_id: p.refs for p in scopes if p.inspection_id}
+    targeted = [
+        x.target for c in content.cases for x in (*c.preconditions, *c.steps, *c.expected) if x.target is not None
+    ]
+
+    def page(inspection: Inspection) -> LoopScope:
+        refs: list[FindingRef] = list(chosen.get(inspection.inspection_id, []))
+        refs += [r for r in targeted if r.inspection_id == inspection.inspection_id and r not in refs]
+        return LoopScope(inspection, refs=refs, only=True)
+
+    first, *others = [page(i) for i in _plan_inspections(content)]
+    first.more = others
+    return first
 
 
 def _version(tp_id: str, version: int | None = None) -> TestPlanVersion:
@@ -118,6 +166,7 @@ def _summary(stored: TestPlanVersion) -> TestPlanSummary:
         latest_version=stored.version,
         created_at=stored.created_at,
         inspection_id=content.inspection_id,
+        more_inspection_ids=content.more_inspection_ids,
         goal=content.goal,
         case_count=len(content.cases),
         assumption_count=sum(1 for x in items if x.basis is Basis.assumption),
@@ -126,14 +175,23 @@ def _summary(stored: TestPlanVersion) -> TestPlanSummary:
 
 @router.post("/plans", response_model=PlanJob, status_code=202)
 async def create_plan(body: PlanRequest) -> PlanJob:
-    """Suggest test cases for the Scope and goal; the validated draft is stored as version 1."""
+    """Suggest test cases for the page list (or the single Scope) and goal; stored as version 1."""
     session = context.load_session(body.session_id)
-    inspection = context.context_inspection(session)
-    if inspection is None:
-        raise ApiError(409, "no_inspection", "inspect a page first")
-    if not session.scope.refs or session.scope.inspection_id != inspection.inspection_id:
-        raise ApiError(409, "scope_empty", "select Findings into the Scope first")
-    report = confidence.compute(session, inspection)
+    if session.pages:
+        inspections = context.page_inspections(session)
+        first, *others = [LoopScope(i, refs=list(p.refs)) for i, p in zip(inspections, session.pages, strict=True)]
+        first.more = others
+        scope = first
+    else:
+        inspection = context.context_inspection(session)
+        if inspection is None:
+            raise ApiError(409, "no_inspection", "inspect a page first")
+        if not session.scope.refs or session.scope.inspection_id != inspection.inspection_id:
+            raise ApiError(409, "scope_empty", "select Findings into the Scope first")
+        inspections = [inspection]
+        scope = LoopScope(inspection, refs=list(session.scope.refs))
+    inspection = scope.inspection
+    report = confidence.compute(session, inspection, inspections)
     skipped_last = bool(session.clarification) and session.clarification[-1].skipped
     if not report.actionable and not skipped_last:
         raise ApiError(
@@ -142,14 +200,15 @@ async def create_plan(body: PlanRequest) -> PlanJob:
             "the Testing goal is not clear enough to design tests; answer or skip a clarification question first",
             {"confidence": report.score, "threshold": report.threshold},
         )
+    parts = prompts.plan_parts(session, scope)
+    _require_fits(parts)
     await _require_model()
-    scope = LoopScope(inspection, refs=list(session.scope.refs))
 
     async def runner(job: jobs.Job) -> DoneData:
         result = await agent_loop.run(
             FEATURE,
             PlanDraft,
-            prompts.plan_parts(session, list(scope.in_scope().values()), inspection),
+            parts,
             scope,
             session_id=session.session_id,
             mode="test_plan",
@@ -165,14 +224,14 @@ async def create_plan(body: PlanRequest) -> PlanJob:
                 response.withheld_notice or "no test case passed validation",
                 {"response_id": response.response_id, "errors": response.validation.errors},
             )
-        content = plan.build_content(draft, inspection, session.current_goal)
+        content = plan.build_content(draft, scope, session.current_goal)
         envelope = store.append_version(
             KIND,
             new_id("tp"),
             content,
             session_id=session.session_id,
             created_by="assistant",
-            derived_from=[VersionRef(kind="inspection", id=inspection.inspection_id, version=1)],
+            derived_from=_inspection_refs(inspections),
         )
         return DoneData(
             result_kind=KIND,
@@ -240,8 +299,8 @@ def edit_plan(tp_id: str, body: EditPlanRequest, if_match: str | None = Header(d
             {"latest_version": stored.version},
         )
 
-    inspection = Inspection.model_validate(store.read_json(context.inspection_path(stored.content.inspection_id)))
-    content, problems = plan.apply_edit(body, tp_id, inspection, stored.content)
+    inspections = _plan_inspections(stored.content)
+    content, problems = plan.apply_edit(body, tp_id, inspections, stored.content)
     if problems:
         raise ApiError(422, "invalid_plan", "the edited plan is invalid", {"problems": problems})
 
@@ -258,7 +317,7 @@ def edit_plan(tp_id: str, body: EditPlanRequest, if_match: str | None = Header(d
             created_by="tester",
             derived_from=[
                 VersionRef(kind=KIND, id=tp_id, version=stored.version),
-                VersionRef(kind="inspection", id=inspection.inspection_id, version=1),
+                *_inspection_refs(inspections),
             ],
             expected_version=expected_version,
         )
@@ -294,19 +353,20 @@ async def clarify(tp_id: str) -> PlanJob:
         if missing is None:
             raise ApiError(409, "no_open_assumptions", "nothing left to clarify")
         return _clarify_unrenderable(tp_id, stored, missing)
-    inspection = Inspection.model_validate(store.read_json(context.inspection_path(stored.content.inspection_id)))
+    scope = _clarify_scope(stored.session_id, stored.content)
+    parts = prompts.plan_clarification_parts(target, stored.content, scope)
+    _require_fits(parts)
     await _require_model()
-    scope = LoopScope(inspection)  # a question may reference any Finding of the Inspection, not only the Scope
 
     async def runner(job: jobs.Job) -> DoneData:
         result = await agent_loop.run(
             FEATURE,
             PlanClarificationOutput,
-            prompts.plan_clarification_parts(target, stored.content, inspection),
+            parts,
             scope,
             session_id=stored.session_id,
             mode="plan_clarification",
-            check=prompts.plan_clarification_check(target),
+            check=prompts.plan_clarification_check(target, scope),
             response_id=job.job_id,
             progress=job.progress,
         )
@@ -381,9 +441,9 @@ def answer_plan_clarification(tp_id: str, clr_id: str, body: ClarificationAnswer
     if plan.resolve_item(stored.content, turn.tc_id, turn.path) is None:
         raise ApiError(404, "item_not_found", f"{turn.tc_id} {turn.path} is no longer part of the latest version")
 
-    inspection = Inspection.model_validate(store.read_json(context.inspection_path(stored.content.inspection_id)))
+    inspections = _plan_inspections(stored.content)
     edit_body = plan.build_answer_edit(stored.content, turn.tc_id, turn.path, text, turn.reason)
-    content, problems = plan.apply_edit(edit_body, tp_id, inspection, stored.content)
+    content, problems = plan.apply_edit(edit_body, tp_id, inspections, stored.content)
     if problems:
         raise ApiError(422, "invalid_plan", "the answer could not be applied", {"problems": problems})
 
@@ -396,7 +456,7 @@ def answer_plan_clarification(tp_id: str, clr_id: str, body: ClarificationAnswer
             created_by="tester",
             derived_from=[
                 VersionRef(kind=KIND, id=tp_id, version=stored.version),
-                VersionRef(kind="inspection", id=inspection.inspection_id, version=1),
+                *_inspection_refs(inspections),
             ],
             expected_version=stored.version,
         )

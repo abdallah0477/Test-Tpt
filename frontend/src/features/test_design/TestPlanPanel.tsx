@@ -2,12 +2,16 @@
 // Reuses useJobEvents (via useTestPlanJob) for generate/clarify, FindingLink for every Finding
 // reference, and UsagePanel as-is (mounted elsewhere in the side area; it already covers
 // test_design model calls). Editing, clarifying and approving only ever act on the latest version.
+// With a page list the panel shows the plan of exactly those pages (Story 6.7).
 // The Code panel (Story 6.6) is rendered directly below, for the plan shown here.
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { apiGet } from '../../api/client'
+import { inspectionKeys } from '../../api/inspection'
 import { listPlans, startClarify, startPlan } from '../../api/testDesign'
-import type { EditTestCase, PlanClarificationTurn, Session, TestCase } from '../../api/types'
+import type { EditTestCase, Inspection, PlanClarificationTurn, Session, TestCase } from '../../api/types'
 import { AssistantProgress } from '../assistant/AssistantProgress'
+import { FindingLinks, useFindingLinks } from '../assistant/findingLinks'
 import { CodePanel } from '../codegen/CodePanel'
 import { PlanClarificationPanel } from './PlanClarificationPanel'
 import { TestCaseCard } from './TestCaseCard'
@@ -30,32 +34,66 @@ interface TestPlanPanelProps {
   session: Session | null
   inspectionId: string
   scopeCount: number
+  /** The plan to show first, when the tester came here from a link in it. */
+  initialPlanId?: string
+  onOpenInspection?: (inspectionId: string, next: { findingId: string; tpId?: string }) => void
 }
 
 /** Test plan panel: next to the Scope panel, in the Inspection workspace's side area. */
-export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPanelProps) {
+export function TestPlanPanel({
+  session,
+  inspectionId,
+  scopeCount,
+  initialPlanId,
+  onOpenInspection,
+}: TestPlanPanelProps) {
   const queryClient = useQueryClient()
   const sessionId = session?.session_id ?? null
-  const [tpId, setTpId] = useState<string | null>(null)
-  const [editMode, setEditMode] = useState(false)
-  const [draftCases, setDraftCases] = useState<EditTestCase[] | null>(null)
+  const pageIds = (session?.pages ?? []).map((p) => p.inspection_id ?? '')
+  const pagesKey = pageIds.join(' ')
+  // The plan the tester opened, and the edit draft, both only as long as they still apply.
+  const [opened, setOpened] = useState(initialPlanId ? { pagesKey, tpId: initialPlanId } : null)
+  const [draft, setDraft] = useState<{ tpId: string; cases: EditTestCase[] } | null>(null)
 
   const plansQuery = useQuery({
     queryKey: ['testPlans', sessionId],
     queryFn: () => listPlans(sessionId!),
     enabled: sessionId !== null,
   })
-  // Default to the most recently created plan of this Inspection, until the tester opens another.
-  const forThisInspection = (plansQuery.data ?? []).filter((p) => p.inspection_id === inspectionId)
-  const defaultTpId = forThisInspection.length > 0 ? forThisInspection[forThisInspection.length - 1].tp_id : null
-  const activeTpId = tpId ?? defaultTpId
+  // Default to the most recently created plan of the listed pages (or, without a list, one that
+  // includes this Inspection), until the tester opens another.
+  const applicable = (plansQuery.data ?? []).filter((p) => {
+    const ids = [p.inspection_id, ...(p.more_inspection_ids ?? [])]
+    return pageIds.length > 0 ? ids.join(' ') === pagesKey : ids.includes(inspectionId)
+  })
+  const defaultTpId = applicable.length > 0 ? applicable[applicable.length - 1].tp_id : null
+  const activeTpId = opened?.pagesKey === pagesKey ? opened.tpId : defaultTpId
 
   const editing = useTestPlanEditing(activeTpId)
+  const draftCases = draft !== null && draft.tpId === activeTpId ? draft.cases : null
+  const editMode = draftCases !== null
+  const canGenerate = pageIds.length > 0 || scopeCount > 0
+
+  // Findings of the plan's other pages, so its references to them resolve and can switch page.
+  const links = useFindingLinks()
+  const content = editing.shown?.content
+  const planPages = content ? [content.inspection_id, ...(content.more_inspection_ids ?? [])] : []
+  const otherPages = useQueries({
+    queries: planPages
+      .filter((id) => id !== inspectionId)
+      .map((id) => ({
+        queryKey: inspectionKeys.one(id),
+        queryFn: () => apiGet<Inspection>(`/inspection/${id}`),
+        staleTime: Infinity,
+      })),
+  })
+  const others = otherPages.flatMap(({ data }) =>
+    data ? [{ inspectionId: data.inspection_id, page: planPages.indexOf(data.inspection_id) + 1, findings: data.findings ?? [] }] : [],
+  )
 
   const generateJob = useTestPlanJob(async (data) => {
-    setTpId(data.result_id)
-    setEditMode(false)
-    setDraftCases(null)
+    setOpened({ pagesKey, tpId: data.result_id })
+    setDraft(null)
     if (sessionId) void queryClient.invalidateQueries({ queryKey: ['testPlans', sessionId] })
   })
 
@@ -81,15 +119,13 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
   }
 
   function startEdit() {
-    if (!editing.shown) return
-    setDraftCases(editing.shown.content.cases.map(draftOf))
-    setEditMode(true)
+    if (!editing.shown || !activeTpId) return
+    setDraft({ tpId: activeTpId, cases: editing.shown.content.cases.map(draftOf) })
     editing.clearMessage()
   }
 
   function cancelEdit() {
-    setEditMode(false)
-    setDraftCases(null)
+    setDraft(null)
     editing.clearMessage()
   }
 
@@ -97,15 +133,14 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
     if (!draftCases) return
     try {
       await editing.saveEdit({ cases: draftCases })
-      setEditMode(false)
-      setDraftCases(null)
+      setDraft(null)
     } catch {
       // editing.message already carries the error
     }
   }
 
   function patchCase(tcId: string, next: EditTestCase) {
-    setDraftCases((cases) => (cases ? cases.map((c) => (c.tc_id === tcId ? next : c)) : cases))
+    setDraft((d) => (d ? { ...d, cases: d.cases.map((c) => (c.tc_id === tcId ? next : c)) } : d))
   }
 
   async function answerTurn(turn: PlanClarificationTurn, text: string) {
@@ -132,7 +167,17 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
       : undefined
 
   return (
-    <>
+    <FindingLinks.Provider
+      value={{
+        ...links,
+        others,
+        // switching page would drop an unsaved edit, so the links wait until it is saved or cancelled
+        openElsewhere:
+          onOpenInspection && !editMode
+            ? (id, findingId) => onOpenInspection(id, { findingId, tpId: activeTpId ?? undefined })
+            : undefined,
+      }}
+    >
       <section className="test-plan-panel" aria-labelledby="test-plan-title">
         <div className="test-plan-head">
           <h2 id="test-plan-title" className="section-title">
@@ -159,7 +204,7 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!sessionId || scopeCount === 0 || generateJob.running}
+              disabled={!sessionId || !canGenerate || generateJob.running}
               onClick={() => sessionId && generateJob.start(() => startPlan(sessionId))}
             >
               Generate test plan
@@ -174,7 +219,12 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
           </p>
         )}
 
-        {activeTpId === null && scopeCount === 0 && <p className="muted">Select Findings into the Scope to design a test plan.</p>}
+        {activeTpId === null && !canGenerate && <p className="muted">Select Findings into the Scope to design a test plan.</p>}
+        {activeTpId === null && pageIds.length > 0 && (
+          <p className="muted">
+            The plan is designed across the {pageIds.length} {pageIds.length === 1 ? 'page' : 'pages'} of the page list.
+          </p>
+        )}
 
         {activeTpId !== null && editing.isLoading && <p className="muted">Loading test plan...</p>}
 
@@ -255,6 +305,6 @@ export function TestPlanPanel({ session, inspectionId, scopeCount }: TestPlanPan
       {activeTpId !== null && editing.latest && (
         <CodePanel key={activeTpId} tpId={activeTpId} plan={editing.latest} startClarify={clarifyForCode} />
       )}
-    </>
+    </FindingLinks.Provider>
   )
 }

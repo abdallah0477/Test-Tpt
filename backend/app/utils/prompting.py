@@ -68,6 +68,7 @@ class PromptParts:
     goal: str | None = None
     history: list[str] = field(default_factory=list)  # condensed, oldest first
     extra: dict[str, Any] = field(default_factory=dict)  # further named data blocks
+    page_of: dict[str, int] = field(default_factory=dict)  # finding_id -> page number, for several pages
 
 
 @dataclass
@@ -94,6 +95,8 @@ def build_messages(parts: PromptParts, num_ctx: int, reserved_output: int) -> tu
     included: list[dict] = []
     for finding in parts.findings:
         item = condense_finding(finding)
+        if finding.finding_id in parts.page_of:
+            item["page"] = parts.page_of[finding.finding_id]
         if not fits(json.dumps(included + [item], ensure_ascii=False)):
             break
         included.append(item)

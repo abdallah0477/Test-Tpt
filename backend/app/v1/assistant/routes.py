@@ -40,7 +40,7 @@ def _context(session_id: str):
     inspection = context.context_inspection(session)
     if inspection is None:
         raise ApiError(409, "no_inspection", "inspect a page first")
-    return session, inspection, confidence.compute(session, inspection)
+    return session, inspection, confidence.compute(session, inspection, context.page_inspections(session))
 
 
 def _skipped_last(session: Session) -> bool:

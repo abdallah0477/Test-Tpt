@@ -1,11 +1,13 @@
 // Code panel (Story 6.6), directly below the Test plan panel: generate -> clarify (in the plan
 // panel) -> validate -> verify on page -> swap locators -> approve (G2). The code itself is
-// read-only, and only the latest version can be acted on.
+// read-only, and only the latest version can be acted on. Live results are shown per page: a page
+// that loading its address doesn't reproduce is opened by hand and verified as the current page.
 import { useState } from 'react'
 import type { TestPlanVersion, ValidationProblem, ValidationRecord } from '../../api/types'
 import { AssistantProgress } from '../assistant/AssistantProgress'
 import { CodeFiles, type LineFocus } from './CodeFiles'
 import { MembersTable } from './MembersTable'
+import { PageChecks } from './PageChecks'
 import { useCode } from './useCode'
 
 function checkStatus(record: ValidationRecord | null): string {
@@ -119,8 +121,7 @@ export function CodePanel({ tpId, plan, startClarify }: CodePanelProps) {
 
           <h3>Members</h3>
           <MembersTable
-            members={shown.content.page_objects[0]?.members ?? []}
-            inspectionId={shown.content.inspection_id}
+            members={shown.content.page_objects.flatMap((page) => page.members ?? [])}
             live={liveRecord}
             editable={code.isLatest}
             busy={code.busy}
@@ -146,6 +147,14 @@ export function CodePanel({ tpId, plan, startClarify }: CodePanelProps) {
             <li>Live check: {checkStatus(liveRecord)}</li>
             {liveRecord?.browser_ms != null && <li>Browser time: {(liveRecord.browser_ms / 1000).toFixed(1)} s</li>}
           </ul>
+
+          <PageChecks
+            content={shown.content}
+            live={liveRecord}
+            actionable={code.isLatest}
+            busy={code.busy}
+            onVerifyCurrent={(inspectionId) => code.verify(shown, inspectionId)}
+          />
 
           {code.verifyVersion === shown.version && <AssistantProgress job={code.events} />}
 

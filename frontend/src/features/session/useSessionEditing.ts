@@ -4,7 +4,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { errorMessage, isRevConflict } from '../../api/client'
-import { putFilters, putGoal, putScope, sessionKeys, useSession } from '../../api/session'
+import { addPage, putFilters, putGoal, putScope, removePage, sessionKeys, useSession } from '../../api/session'
 import type { ScopeFilters, Session } from '../../api/types'
 import { toRefs } from './scopeOps'
 
@@ -44,6 +44,9 @@ export function useSessionEditing(sessionId: string | null) {
     saveGoal: (text: string) => write.mutate((s) => putGoal(s.session_id, s.rev ?? 0, { text })),
     setScope: (inspectionId: string, ids: string[]) =>
       write.mutate((s) => putScope(s.session_id, s.rev ?? 0, { inspection_id: inspectionId, refs: toRefs(inspectionId, ids) })),
+    addPage: (inspectionId: string, ids: string[]) =>
+      write.mutate((s) => addPage(s.session_id, s.rev ?? 0, { inspection_id: inspectionId, refs: toRefs(inspectionId, ids) })),
+    removePage: (inspectionId: string) => write.mutate((s) => removePage(s.session_id, s.rev ?? 0, inspectionId)),
     /** Stores the filters, then replaces the Scope with the matching Findings. */
     applyFilters: (inspectionId: string, filters: ScopeFilters, ids: string[]) =>
       write.mutate(async (s) => {

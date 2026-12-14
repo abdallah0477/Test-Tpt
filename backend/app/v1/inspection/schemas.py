@@ -16,6 +16,15 @@ class ReinspectRequest(Model):
     session_id: str
 
 
+class InspectCurrentRequest(Model):
+    session_id: str
+
+
+class ApproveOriginRequest(Model):
+    session_id: str
+    origin: str = Field(description="One of the origins GET /blocked lists")
+
+
 class InspectionStarted(Model):
     session_id: str
     inspection_id: str

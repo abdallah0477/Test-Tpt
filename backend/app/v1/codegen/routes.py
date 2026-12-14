@@ -5,7 +5,9 @@ GET  /code/{code_id}[?version=n]  -> one version with rendered files and warning
 GET  /code?tp_id=                 -> the plan's code artifact (0 or 1), latest version
 POST /code/{code_id}/validate {version}   -> a new static validation record (Story 6.3)
 GET  /code/{code_id}/validation[?version=n] -> {version, static, live: latest record of each | null}
-POST /code/{code_id}/verify {version}     -> 202 {job_id}; live locator check in the Runner (Story 6.4)
+POST /code/{code_id}/verify {version, current_page_of?}
+                                          -> 202 {job_id}; live locator check in the Runner (Story 6.4):
+                                             every page by address, or one page on the current tab (6.8)
 GET  /events/{job_id}                     -> SSE; job_done.data {result_kind "validation", result_id code_id}
 PUT  /code/{code_id}/members/{member} {strategy, args} (If-Match: <version>) -> vN+1 with that locator (Story 6.5)
 POST /code/{code_id}/approve {version, content_sha256} -> G2 Approval of exactly that version
@@ -79,6 +81,11 @@ def _inspection(inspection_id: str) -> Inspection:
     return Inspection.model_validate(store.read_json(path))
 
 
+def _inspections(content: TestCodeContent) -> list[Inspection]:
+    """The stored Inspection of each page object, start page first."""
+    return [_inspection(i) for i in content.inspection_ids]
+
+
 def _envelope(code_id: str, version: int | None = None) -> tuple[VersionEnvelope, list[int]]:
     """One stored version (latest when None) and every version number; 404 when either is unknown."""
     if not is_id(code_id, "code") or not store.list_versions(KIND, code_id):
@@ -93,7 +100,7 @@ def _version(code_id: str, version: int | None = None, *, changed: bool = False)
     envelope, versions = _envelope(code_id, version)
     content = TestCodeContent.model_validate(envelope.content)
     files = [CodeFile(path=path, text=text) for path, text in render_code(content).items()]
-    warnings = [CodeWarning(**w) for w in build.warnings(content, _inspection(content.inspection_id))]
+    warnings = [CodeWarning(**w) for w in build.warnings(content, *_inspections(content))]
     return TestCodeVersion(
         code_id=envelope.id,
         version=envelope.version,
@@ -149,17 +156,18 @@ def generate_code(body: GenerateCodeRequest, response: Response) -> TestCodeVers
             "some checks can't be turned into code without more detail; clarify them in the plan",
             {"items": items},
         )
-    inspection = _inspection(plan.inspection_id)
+    inspections = [_inspection(i) for i in plan.inspection_ids]
     derived_from = [
         VersionRef(kind=PLAN, id=body.tp_id, version=body.version),
-        VersionRef(kind="inspection", id=inspection.inspection_id, version=1),
+        *(VersionRef(kind="inspection", id=i.inspection_id, version=1) for i in inspections),
     ]
 
     with _generate_lock:
         code_id = _code_id_for(body.tp_id)
         latest = None if code_id is None else store.read_version(KIND, code_id)
         previous = None if latest is None else TestCodeContent.model_validate(latest.content)
-        content = build.build(body.tp_id, body.version, plan, inspection, previous)
+        first, *more = inspections
+        content = build.build(body.tp_id, body.version, plan, first, previous, more=more)
         if latest is not None and latest.content_sha256 == content_sha256(content.model_dump(mode="json")):
             response.status_code = 200
             return _version(code_id, latest.version, changed=False)
@@ -174,7 +182,7 @@ def generate_code(body: GenerateCodeRequest, response: Response) -> TestCodeVers
             derived_from=derived_from,
             expected_version=expected_version,
         )
-    validate.validate(code_id, stored, inspection)
+    validate.validate(code_id, stored, *inspections)
     return _version(code_id, stored.version, changed=True)
 
 
@@ -219,12 +227,15 @@ def swap_locator(
         if expected_version != envelope.version:
             raise _version_conflict(stale, envelope.version)
         content = TestCodeContent.model_validate(envelope.content)
-        members = content.page_objects[0].members
-        index = next((i for i, m in enumerate(members) if m.name == member), None)
-        if index is None:
+        found = next(
+            ((po, i) for po in content.page_objects for i, m in enumerate(po.members) if m.name == member), None
+        )
+        if found is None:
             raise ApiError(404, "member_not_found", f"test code {code_id} has no member {member}")
+        page, index = found
+        members = page.members
         current = members[index]
-        inspection = _inspection(content.inspection_id)
+        inspection = _inspection(content.inspection_id_of(page))
         finding = next((f for f in inspection.findings if f.finding_id == current.finding.finding_id), None)
         wanted = (body.strategy.value, tuple(sorted(body.args.items())))
         candidate = next((c for c in (finding.locators if finding else []) if c.identity() == wanted), None)
@@ -254,7 +265,7 @@ def swap_locator(
                 derived_from=[
                     VersionRef(kind=KIND, id=code_id, version=envelope.version),
                     VersionRef(kind=PLAN, id=content.tp_id, version=content.plan_version),
-                    VersionRef(kind="inspection", id=content.inspection_id, version=1),
+                    *(VersionRef(kind="inspection", id=i, version=1) for i in content.inspection_ids),
                 ],
                 expected_version=expected_version,
             )
@@ -302,7 +313,7 @@ def validate_code(code_id: str, body: ValidateCodeRequest) -> ValidationRecord:
     """Re-run static validation of one stored version; appends and returns a new record."""
     envelope, _ = _envelope(code_id, body.version)
     content = TestCodeContent.model_validate(envelope.content)
-    return validate.validate(code_id, envelope, _inspection(content.inspection_id))
+    return validate.validate(code_id, envelope, *_inspections(content))
 
 
 @router.get("/code/{code_id}/validation", response_model=CodeValidation)
@@ -321,7 +332,9 @@ async def verify_code(code_id: str, body: VerifyCodeRequest) -> VerifyJob:
     """Check one stored version's locators on the live page; the outcome is a `live` validation record."""
     envelope, _ = _envelope(code_id, body.version)
     content = TestCodeContent.model_validate(envelope.content)
-    job = verify.start(code_id, envelope, _inspection(content.inspection_id))
+    if body.current_page_of is not None and body.current_page_of not in content.inspection_ids:
+        raise ApiError(404, "page_not_in_code", f"this code has no page of Inspection {body.current_page_of}")
+    job = verify.start(code_id, envelope, content, body.current_page_of)
     return VerifyJob(job_id=job.job_id)
 
 

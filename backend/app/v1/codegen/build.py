@@ -1,12 +1,15 @@
-"""Approved plan + stored Inspection -> TestCodeContent (Story 6.1). Pure code, no model call.
+"""Approved plan + stored Inspections -> TestCodeContent (Story 6.1). Pure code, no model call.
 
-One PageObject per Inspection; one member per distinct targeted Finding, in first-use order
-(per case: preconditions, steps, expected). A member's locator is the Finding's best-ranked
-stored candidate with match_count == 1, else its rank-1 candidate plus a `no_unique_locator`
-warning. Warnings are recomputed on every read (`warnings()`), never stored.
+One PageObject per Inspection of the plan, the start page first (Story 6.8), with class and module
+names unique across them; one member per distinct targeted (inspection, finding), in first-use order
+(per case: preconditions, steps, expected), with names unique across all pages.
+A member's locator is the Finding's best-ranked stored candidate with match_count == 1, else its
+rank-1 candidate plus a `no_unique_locator` warning. Warnings are recomputed on every read
+(`warnings()`), never stored.
 A locator the tester swapped in the previous version (Story 6.5) is kept for the same FindingRef.
 """
 
+from collections.abc import Sequence
 from urllib.parse import urlsplit
 
 from contracts import (
@@ -88,12 +91,38 @@ def page_names(url: str) -> tuple[str, str]:
     return class_name, f"{base}_page"
 
 
+def unique_page_names(urls: list[str]) -> list[tuple[str, str]]:
+    """page_names() of each address; a repeated class or module name gets a number suffix."""
+    classes: set[str] = set()
+    modules: set[str] = set()
+    names = []
+    for url in urls:
+        class_name, module = page_names(url)
+        base, n = module.removesuffix("_page"), 2
+        while class_name in classes or module in modules:
+            cut = base[: MAX_IDENTIFIER - len(f"_page_{n}")].rstrip("_")
+            class_name = "".join(word.capitalize() for word in cut.split("_")) + f"Page{n}"
+            module = f"{cut}_page_{n}"
+            n += 1
+        classes.add(class_name)
+        modules.add(module)
+        names.append((class_name, module))
+    return names
+
+
+Key = tuple[str, str]  # (inspection_id, finding_id): finding ids repeat across pages
+
+
+def _key(ref: FindingRef) -> Key:
+    return ref.inspection_id, ref.finding_id
+
+
 def _targets(plan: TestPlanContent) -> list[FindingRef]:
-    seen: dict[str, FindingRef] = {}
+    seen: dict[Key, FindingRef] = {}
     for case in plan.cases:
         for item in [*case.preconditions, *case.steps, *case.expected]:
             if item.target is not None:
-                seen.setdefault(item.target.finding_id, item.target)
+                seen.setdefault(_key(item.target), item.target)
     return list(seen.values())
 
 
@@ -103,14 +132,18 @@ def build(
     plan: TestPlanContent,
     inspection: Inspection,
     previous: TestCodeContent | None = None,
+    *,
+    more: Sequence[Inspection] = (),
 ) -> TestCodeContent:
-    """`previous` is the latest stored code: its swapped locators are kept for Findings still targeted.
+    """`inspection` is the start page, `more` the plan's further pages in order. `previous`
+    is the latest stored code: its swapped locators are kept for Findings still targeted.
 
     Raises ApiError 422 `no_locator` when a targeted Finding has no stored candidate.
     """
-    findings = {f.finding_id: f for f in inspection.findings}
+    pages = [inspection, *more]
+    findings = {(page.inspection_id, f.finding_id): f for page in pages for f in page.findings}
     refs = _targets(plan)
-    missing = [r.finding_id for r in refs if r.finding_id not in findings or not findings[r.finding_id].locators]
+    missing = [r.finding_id for r in refs if _key(r) not in findings or not findings[_key(r)].locators]
     if missing:
         raise ApiError(
             422,
@@ -126,20 +159,20 @@ def build(
         if m.swapped
     }
     taken: set[str] = set()
-    members: list[Member] = []
-    names: dict[str, str] = {}
+    members: dict[str, list[Member]] = {page.inspection_id: [] for page in pages}
+    names: dict[Key, str] = {}
     for i, ref in enumerate(refs, start=1):
-        finding = findings[ref.finding_id]
+        finding = findings[_key(ref)]
         name = identifier(member_text(finding), fallback=f"{finding_kind(finding)}_{i}", taken=taken)
-        swap = swaps.get((ref.inspection_id, ref.finding_id))
+        swap = swaps.get(_key(ref))
         chosen = swap or best_candidate(finding)[0]
-        members.append(
+        members[ref.inspection_id].append(
             Member(name=name, finding=ref, strategy=chosen.strategy, args=dict(chosen.args), swapped=swap is not None)
         )
-        names[ref.finding_id] = name
+        names[_key(ref)] = name
 
     def member(ref: FindingRef | None) -> str | None:
-        return None if ref is None else names[ref.finding_id]
+        return None if ref is None else names[_key(ref)]
 
     def code_check(item) -> CodeCheck:
         return CodeCheck(
@@ -168,24 +201,33 @@ def build(
             )
         )
 
-    url = inspection.final_url or inspection.requested_url
-    class_name, module = page_names(url)
+    urls = [page.final_url or page.requested_url for page in pages]
+    page_objects = [
+        PageObject(
+            class_name=class_name,
+            module=module,
+            url=url,
+            members=members[page.inspection_id],
+            inspection_id=page.inspection_id if len(pages) > 1 else None,
+        )
+        for page, url, (class_name, module) in zip(pages, urls, unique_page_names(urls), strict=True)
+    ]
     return TestCodeContent(
         tp_id=tp_id,
         plan_version=plan_version,
         inspection_id=inspection.inspection_id,
-        page_objects=[PageObject(class_name=class_name, module=module, url=url, members=members)],
+        page_objects=page_objects,
         cases=cases,
     )
 
 
-def warnings(content: TestCodeContent, inspection: Inspection) -> list[dict[str, str]]:
+def warnings(content: TestCodeContent, *inspections: Inspection) -> list[dict[str, str]]:
     """`no_unique_locator` for each member whose stored candidate doesn't match exactly one element."""
-    findings = {f.finding_id: f for f in inspection.findings}
+    findings = {(page.inspection_id, f.finding_id): f for page in inspections for f in page.findings}
     found = []
     for po in content.page_objects:
         for m in po.members:
-            finding = findings.get(m.finding.finding_id)
+            finding = findings.get(_key(m.finding))
             identity = (m.strategy.value, tuple(sorted(m.args.items())))
             match = next((c for c in (finding.locators if finding else []) if c.identity() == identity), None)
             if match is None or match.match_count != 1:

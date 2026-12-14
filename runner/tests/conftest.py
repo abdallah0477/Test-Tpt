@@ -34,8 +34,16 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    hits: list[str] = []  # every requested path, so a test can see a navigation without running a job
+
+    def do_POST(self):
+        self.hits.append(self.path)
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_html("<!doctype html><main><h1>Order sent</h1><button id=again>Order again</button></main>")
+
     def do_GET(self):
         path = self.path.split("?")[0]
+        self.hits.append(self.path)
         if path == "/account":
             self.send_response(302)
             self.send_header("Location", "/signin.html")

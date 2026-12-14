@@ -72,6 +72,11 @@ class VerifyCodeRequest(Model):
     """Body of POST /code/{code_id}/verify: the stored version to check on the live page."""
 
     version: int = Field(ge=1)
+    current_page_of: str | None = Field(
+        default=None,
+        description="Count only this page's members (its inspection id), on the newest tab as it is (Story 6.8). "
+        "Null: load every page's address in turn",
+    )
 
 
 class VerifyJob(Model):

@@ -11,6 +11,9 @@
                  target (messages, navigation), and state that only exists after an action
   `tester_confirmed` is only ever set by the tester (Stories 5.2, 5.3).
 - build_content() assigns tc_1, tc_2, ... and turns finding_ids into FindingRefs.
+- A plan may span several pages (Story 6.7). The draft's finding_ids are the page-unique ones of
+  the LoopScope; every rule applies to each Finding with its own Inspection, and stored targets
+  are keyed by (inspection, finding). A precondition with a check targets the start page only.
 """
 
 import re
@@ -207,14 +210,23 @@ def _attribute(check: CheckKind | None, attribute: str | None) -> str | None:
     return attribute if check is CheckKind.attribute_equals else None
 
 
-def _ref(inspection_id: str, finding_id: str | None) -> FindingRef | None:
-    return FindingRef(inspection_id=inspection_id, finding_id=finding_id) if finding_id else None
+LATER_PAGE_PRECONDITION = (
+    "a precondition is checked on the start page (page 1); check an element of page 1 or describe it in words"
+)
 
 
-def to_case(draft: DraftCase, tc_id: str, inspection: Inspection, findings: dict[str, Finding]) -> TestCase:
+def _page_url(inspection: Inspection) -> str:
+    return inspection.final_url or inspection.requested_url
+
+
+def to_case(draft: DraftCase, tc_id: str, scope: LoopScope) -> TestCase:
     """Build the stored TestCase; raises ValidationError when the shape breaks the contract."""
-    ins = inspection.inspection_id
-    page_url = inspection.final_url or inspection.requested_url
+    findings = scope.known()
+    page_url = _page_url(scope.inspection)
+
+    def ref(model_id: str | None) -> FindingRef | None:
+        return scope.ref(model_id) if model_id else None
+
     return TestCase(
         tc_id=tc_id,
         title=draft.title.strip(),
@@ -222,7 +234,7 @@ def to_case(draft: DraftCase, tc_id: str, inspection: Inspection, findings: dict
         preconditions=[
             Precondition(
                 # without a check the precondition is free text: a stray finding_id is dropped, not an error
-                target=_ref(ins, p.finding_id) if p.check is not None else None,
+                target=ref(p.finding_id) if p.check is not None else None,
                 description=p.description,
                 check=p.check,
                 attribute=_attribute(p.check, p.attribute),
@@ -231,10 +243,10 @@ def to_case(draft: DraftCase, tc_id: str, inspection: Inspection, findings: dict
             )
             for p in draft.preconditions
         ],
-        steps=[TestStep(action=s.action, target=_ref(ins, s.finding_id), value=s.value) for s in draft.steps],
+        steps=[TestStep(action=s.action, target=ref(s.finding_id), value=s.value) for s in draft.steps],
         expected=[
             ExpectedResult(
-                target=_ref(ins, e.finding_id),
+                target=ref(e.finding_id),
                 description=e.description,
                 check=e.check,
                 attribute=_attribute(e.check, e.attribute),
@@ -246,11 +258,15 @@ def to_case(draft: DraftCase, tc_id: str, inspection: Inspection, findings: dict
     )
 
 
-def build_content(draft: PlanDraft, inspection: Inspection, goal: str | None) -> TestPlanContent:
+def build_content(draft: PlanDraft, scope: LoopScope, goal: str | None) -> TestPlanContent:
     """Plan content from a validated draft: tc_1, tc_2, ... in order, basis set by code."""
-    findings = {f.finding_id: f for f in inspection.findings}
-    cases = [to_case(c, f"tc_{i}", inspection, findings) for i, c in enumerate(draft.cases, start=1)]
-    return TestPlanContent(inspection_id=inspection.inspection_id, goal=goal, cases=cases)
+    cases = [to_case(c, f"tc_{i}", scope) for i, c in enumerate(draft.cases, start=1)]
+    return TestPlanContent(
+        inspection_id=scope.inspection.inspection_id,
+        more_inspection_ids=[p.inspection.inspection_id for p in scope.more],
+        goal=goal,
+        cases=cases,
+    )
 
 
 # ---------------------------------------------------------------- agent loop hook
@@ -262,7 +278,8 @@ def _schema_errors(exc: ValidationError) -> list[str]:
 
 def case_problems(case: DraftCase, scope: LoopScope) -> list[str]:
     in_scope = scope.in_scope()
-    known = {f.finding_id for f in scope.inspection.findings}
+    known = scope.known()
+    page_of = scope.page_numbers()
     problems: list[str] = []
     if not case.title.strip():
         problems.append("the case needs a title")
@@ -292,6 +309,8 @@ def case_problems(case: DraftCase, scope: LoopScope) -> list[str]:
             if item.check is None:  # free-text precondition; its finding_id is dropped in to_case
                 continue
             finding = target(f"{name}[{i}]", item.finding_id)
+            if name == "preconditions" and finding is not None and page_of.get(item.finding_id, 1) > 1:
+                problems.append(f"{name}[{i}]: {LATER_PAGE_PRECONDITION}")
             if finding is not None and item.check is not None and (problem := check_problem(item.check, finding)):
                 problems.append(f"{name}[{i}]: {problem}")
             if name == "preconditions" and (
@@ -300,7 +319,7 @@ def case_problems(case: DraftCase, scope: LoopScope) -> list[str]:
                 problems.append(f"{name}[{i}]: {problem}")
     if not problems:  # the stored contract's shape rules (goto has no target, fill needs a value, ...)
         try:
-            to_case(case, "tc_1", scope.inspection, {f.finding_id: f for f in scope.inspection.findings})
+            to_case(case, "tc_1", scope)
         except ValidationError as exc:
             problems.extend(_schema_errors(exc))
     return problems
@@ -319,8 +338,8 @@ def check_draft(scope: LoopScope):
 # ---------------------------------------------------------------- edit path (Story 5.2)
 #
 # PUT /plans/{tp_id} replaces the whole plan content. Target/action fit reuses action_problem,
-# check_problem and holds_now exactly as above, generalized to every Finding of the Inspection
-# instead of just the Scope. `basis` is recomputed here too: a client can only claim
+# check_problem and holds_now exactly as above, generalized to every Finding of the plan's
+# Inspections instead of just the Scopes. `basis` is recomputed here too: a client can only claim
 # tester_confirmed or assumption; `observed` is always decided by holds_now(), win or lose.
 
 _TC_NUMBER = re.compile(r"^tc_(\d+)$")
@@ -341,15 +360,16 @@ def max_case_number(tp_id: str) -> int:
     return highest
 
 
-def _resolve_target(
-    findings: dict[str, Finding], inspection_id: str, ref: FindingRef | None
-) -> tuple[Finding | None, str | None]:
+Findings = dict[tuple[str, str], Finding]  # (inspection_id, finding_id) -> Finding of the plan's pages
+
+
+def _resolve_target(findings: Findings, ref: FindingRef | None) -> tuple[Finding | None, str | None]:
     """The Finding a target names, or why it can't be resolved."""
     if ref is None:
         return None, None
-    if ref.inspection_id != inspection_id:
+    if ref.inspection_id not in {inspection_id for inspection_id, _ in findings}:
         return None, f"{ref.finding_id} belongs to another Inspection"
-    finding = findings.get(ref.finding_id)
+    finding = findings.get((ref.inspection_id, ref.finding_id))
     if finding is None:
         return None, f"{ref.finding_id} is not a Finding of this Inspection"
     return finding, None
@@ -368,8 +388,12 @@ def recomputed_basis(
     return client_basis
 
 
+def _key(ref: FindingRef | None) -> str | None:
+    return f"{ref.inspection_id}/{ref.finding_id}" if ref else None
+
+
 def build_edit_case(
-    draft: EditTestCase, tc_id: str, inspection: Inspection, findings: dict[str, Finding]
+    draft: EditTestCase, tc_id: str, inspections: list[Inspection], findings: Findings
 ) -> tuple[TestCase | None, list[dict]]:
     """The stored TestCase for one edited case, or the problems that block it ({tc_id, path, message})."""
     problems: list[dict] = []
@@ -384,15 +408,15 @@ def build_edit_case(
     if not draft.expected:
         problem("expected", "the case needs at least one expected result")
 
-    page_url = inspection.final_url or inspection.requested_url
-    inspection_id = inspection.inspection_id
+    page_url = _page_url(inspections[0])
+    start_id = inspections[0].inspection_id
 
     steps: list[TestStep] = []
     for i, step in enumerate(draft.steps):
         path = f"steps[{i}]"
         if step.action is StepAction.press and not is_key(step.value):
             problem(path, f"press needs a key name such as Enter or Tab, not {step.value!r}")
-        finding, err = _resolve_target(findings, inspection_id, step.target)
+        finding, err = _resolve_target(findings, step.target)
         if err:
             problem(path, err)
         elif finding is not None and (fit := action_problem(step.action, finding)):
@@ -403,7 +427,7 @@ def build_edit_case(
             for e in exc.errors()[:1]:
                 problem(path, e["msg"].removeprefix("Value error, "))
 
-    step_refs = [(s.action, s.target.finding_id if s.target else None, s.value) for s in draft.steps]
+    step_refs = [(s.action, _key(s.target), s.value) for s in draft.steps]
 
     def build_checks(
         name: str, items: list[EditPrecondition] | list[EditExpected], model_cls: type, basis_page_url: str
@@ -411,14 +435,16 @@ def build_edit_case(
         built = []
         for i, item in enumerate(items):
             path = f"{name}[{i}]"
-            finding, err = _resolve_target(findings, inspection_id, item.target)
+            finding, err = _resolve_target(findings, item.target)
             if err:
                 problem(path, err)
             elif item.check is not None and finding is not None and (fit := check_problem(item.check, finding)):
                 problem(path, fit)
-            target_id = item.target.finding_id if item.target else None
+            if name == "preconditions" and finding is not None and item.target.inspection_id != start_id:
+                problem(path, LATER_PAGE_PRECONDITION)
+                continue
             if name == "preconditions" and (
-                fit := precondition_problem(target_id, item.check, item.attribute, item.value, step_refs)
+                fit := precondition_problem(_key(item.target), item.check, item.attribute, item.value, step_refs)
             ):
                 problem(path, fit)
             try:
@@ -466,11 +492,12 @@ def build_edit_case(
 
 
 def apply_edit(
-    body: EditPlanRequest, tp_id: str, inspection: Inspection, latest: TestPlanContent
+    body: EditPlanRequest, tp_id: str, inspections: list[Inspection], latest: TestPlanContent
 ) -> tuple[TestPlanContent | None, list[dict]]:
-    """The edited TestPlanContent, or the problems that block it. `inspection_id` and `goal` are
-    always copied from vN; tc_ids are resolved/assigned here, in request order."""
-    findings = {f.finding_id: f for f in inspection.findings}
+    """The edited TestPlanContent, or the problems that block it. `inspections` are latest's pages,
+    start page first. The pages and `goal` are always copied from vN; tc_ids are resolved/assigned
+    here, in request order."""
+    findings = {(i.inspection_id, f.finding_id): f for i in inspections for f in i.findings}
     known_ids = {c.tc_id for c in latest.cases}
     next_number = max_case_number(tp_id) + 1
     seen: set[str] = set()
@@ -492,7 +519,7 @@ def apply_edit(
             problems.append({"tc_id": tc_id, "path": path, "message": f"duplicate tc_id {tc_id}"})
             continue
         seen.add(tc_id)
-        case, case_problems = build_edit_case(draft, tc_id, inspection, findings)
+        case, case_problems = build_edit_case(draft, tc_id, inspections, findings)
         if case_problems:
             problems.extend(case_problems)
         elif case is not None:
@@ -502,7 +529,12 @@ def apply_edit(
         return None, problems
 
     try:
-        content = TestPlanContent(inspection_id=latest.inspection_id, goal=latest.goal, cases=cases)
+        content = TestPlanContent(
+            inspection_id=latest.inspection_id,
+            more_inspection_ids=latest.more_inspection_ids,
+            goal=latest.goal,
+            cases=cases,
+        )
     except ValidationError as exc:
         return None, [
             {"tc_id": None, "path": "cases", "message": e["msg"].removeprefix("Value error, ")}

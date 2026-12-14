@@ -48,6 +48,11 @@ def session_inspection(session_id: str, inspection_id: str) -> Inspection:
     return inspection
 
 
+def page_inspections(session: Session) -> list[Inspection]:
+    """The Inspections of the Session's page list, in order (Story 6.7); empty without a list."""
+    return [session_inspection(session.session_id, p.inspection_id) for p in session.pages]
+
+
 def context_inspection(session: Session) -> Inspection | None:
     """The Scope's Inspection, else the Session's latest one, else None."""
     if session.scope.inspection_id and store.exists(inspection_path(session.scope.inspection_id)):

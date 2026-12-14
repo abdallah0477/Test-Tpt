@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+  <body>
+    <form method="post" action="/order">
+      <label for="item">Item</label><input id="item" name="item" value="book" />
+      <button>Send order</button>
+    </form>
+    <script>
+      // Stands in for the tester: acts after the job that opened the page has finished.
+      const what = new URLSearchParams(location.search).get('do')
+      const later = (fn) => setTimeout(fn, 4000)
+      if (what === 'submit') later(() => document.querySelector('form').submit())
+      if (what === 'popup') later(() => window.open('/login.html'))
+      if (what === 'leave') later(() => { location.href = '{OTHER_ORIGIN}/login.html' })
+      if (what === 'confirm') later(() => { if (confirm('Go on?')) location.href = '/signin.html' })
+    </script>
+  </body>
+</html>

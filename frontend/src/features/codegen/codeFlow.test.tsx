@@ -13,6 +13,7 @@ import type {
 } from '../../api/types'
 import { FakeEventSource } from '../../test/fakeEventSource'
 import { FindingLinks } from '../assistant/findingLinks'
+import { CodePanel } from './CodePanel'
 import { TestPlanPanel } from '../test_design/TestPlanPanel'
 
 const json = (status: number, body: unknown) =>
@@ -481,6 +482,80 @@ describe('CodePanel', () => {
     fireEvent.click(button('Verify on page'))
     await found('origin has no G0 approval (gate_not_satisfied)')
     await enabled('Verify on page')
+  })
+
+  it('Several pages: members of every page, each with its result and a check of the current page', async () => {
+    withCode()
+    const password: Finding = {
+      ...finding,
+      accessible_name: 'Password',
+      locators: [{ strategy: 'label', args: { text: 'Password' }, expr: 'get_by_label("Password")', match_count: 1, rank: 1, reliability: 'High' }],
+    }
+    const code = backend.codes[0]
+    const [first] = code.content.page_objects
+    code.content.page_objects = [
+      { ...first, inspection_id: 'ins_1' },
+      {
+        class_name: 'AccountPage',
+        module: 'account_page',
+        url: 'http://site.test/account',
+        inspection_id: 'ins_2',
+        members: [
+          {
+            name: 'password',
+            finding: { inspection_id: 'ins_2', finding_id: 'f_001' },
+            strategy: 'label',
+            args: { text: 'Password' },
+            swapped: false,
+          },
+        ],
+      },
+    ]
+    const page = { mode: 'address' as const, problems: [], counts: [], checked_at: '2026-12-14T10:00:00Z' }
+    backend.records.push(
+      recordOf(1, 'live', {
+        passed: false,
+        problems: [{ rule: 'unreachable', message: 'Page 2: unreachable' }],
+        pages: [
+          { ...page, inspection_id: 'ins_1', url: first.url, passed: true },
+          { ...page, inspection_id: 'ins_2', url: 'http://site.test/account', passed: false },
+        ],
+      }),
+    )
+    const openElsewhere = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <FindingLinks.Provider
+          value={{
+            inspectionId: 'ins_1',
+            findings: [finding],
+            openFinding: () => {},
+            others: [{ inspectionId: 'ins_2', page: 2, findings: [password] }],
+            openElsewhere,
+          }}
+        >
+          <CodePanel tpId="tp_1" plan={backend.plan} startClarify={() => false} />
+        </FindingLinks.Provider>
+      </QueryClientProvider>,
+    )
+
+    const pages = within(await screen.findByRole('list', { name: 'Live check per page' }))
+    await waitFor(() => expect(pages.getAllByRole('listitem')[1].textContent).toContain('failed (by address)'))
+    expect(pages.getAllByRole('listitem')[0].textContent).toContain('passed (by address)')
+
+    const row = screen.getByRole('row', { name: /password/ })
+    expect(within(row).getAllByRole('cell')[1].textContent).toBe('get_by_label("Password")')
+    fireEvent.click(within(row).getByRole('button', { name: /\(page 2\)$/ }))
+    expect(openElsewhere).toHaveBeenCalledWith('ins_2', 'f_001')
+
+    fireEvent.click(button('Verify current page: page 2'))
+    await waitFor(() =>
+      expect(backend.calls.find((c) => c.path === '/codegen/code/code_1/verify')?.body).toEqual({
+        version: 1,
+        current_page_of: 'ins_2',
+      }),
+    )
   })
 
   it('Expand widens the panel', async () => {

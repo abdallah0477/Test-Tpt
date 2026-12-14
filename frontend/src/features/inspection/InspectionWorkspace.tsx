@@ -5,6 +5,7 @@ import { AssistantPanel } from '../assistant/AssistantPanel'
 import { FindingLinks } from '../assistant/findingLinks'
 import { FilterBar } from '../session/FilterBar'
 import { GoalEditor } from '../session/GoalEditor'
+import { PageList } from '../session/PageList'
 import { assignScopeColors } from '../session/scopeColors'
 import { onlyRecorded, removeId, scopeBelongsElsewhere, scopeIdsFor, toggleId } from '../session/scopeOps'
 import { ScopePanel } from '../session/ScopePanel'
@@ -16,6 +17,13 @@ import { FindingsTable } from './FindingsTable'
 import { ScreenshotView } from './ScreenshotView'
 import { StatusBanner } from './StatusBanner'
 
+/** What a link from another page asks this page to show. */
+export interface OpenTarget {
+  inspectionId: string
+  findingId?: string
+  tpId?: string
+}
+
 interface InspectionWorkspaceProps {
   inspection: Inspection
   busy: boolean
@@ -25,6 +33,9 @@ interface InspectionWorkspaceProps {
   editing: SessionEditing
   /** Extra content for the side panel, below the Finding detail (e.g. history). */
   side?: ReactNode
+  target?: OpenTarget | null
+  /** Shows another stored Inspection of the Session (a plan can span several pages). */
+  onOpenInspection?: (inspectionId: string, next?: Omit<OpenTarget, 'inspectionId'>) => void
 }
 
 /**
@@ -32,8 +43,17 @@ interface InspectionWorkspaceProps {
  * area; Scope and Finding detail in the side panel. Render it with `key={inspection_id}` so
  * the active Finding resets when another Inspection is opened.
  */
-export function InspectionWorkspace({ inspection, busy, onRetry, onReinspect, editing, side }: InspectionWorkspaceProps) {
-  const [activeId, setActiveId] = useState<string | null>(null)
+export function InspectionWorkspace({
+  inspection,
+  busy,
+  onRetry,
+  onReinspect,
+  editing,
+  side,
+  target,
+  onOpenInspection,
+}: InspectionWorkspaceProps) {
+  const [activeId, setActiveId] = useState<string | null>(target?.findingId ?? null)
   const inspectionId = inspection.inspection_id
   const findings = inspection.findings ?? []
   const index = findings.findIndex((f) => f.finding_id === activeId)
@@ -144,7 +164,24 @@ export function InspectionWorkspace({ inspection, busy, onRetry, onReinspect, ed
           onClear={() => setScope([])}
           onShow={setActiveId}
         />
-        <TestPlanPanel session={session ?? null} inspectionId={inspectionId} scopeCount={scopeIds.length} />
+        {session && (
+          <PageList
+            session={session}
+            inspectionId={inspectionId}
+            scopeIds={scopeIds}
+            saving={!canEdit}
+            onAdd={() => editing.addPage(inspectionId, scopeIds)}
+            onRemove={editing.removePage}
+            onOpen={onOpenInspection}
+          />
+        )}
+        <TestPlanPanel
+          session={session ?? null}
+          inspectionId={inspectionId}
+          scopeCount={scopeIds.length}
+          initialPlanId={target?.tpId}
+          onOpenInspection={onOpenInspection}
+        />
         {active ? (
           <FindingDetail inspectionId={inspectionId} finding={active} number={index + 1} sessionId={session?.session_id ?? null} />
         ) : (

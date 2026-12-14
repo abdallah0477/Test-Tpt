@@ -697,6 +697,64 @@ def close_turn(tp_id: str, clr_id: str, *, answer: str | None, skipped: bool) ->
     return result
 
 
+def _moved(old: list, new: list) -> dict[int, int]:
+    """old index -> new index of the same check after an edit; a removed check has no entry.
+
+    Several checks can share an element, kind and value and differ only in their wording, so the
+    wording identifies one. A reworded check is recognised only in its old place with everything
+    else unchanged: a turn that is dropped can be asked again, one on the wrong check can't be seen."""
+
+    def whole(x) -> tuple:
+        return (_key(x.target), x.check, x.attribute, x.value, x.description)
+
+    pairs: dict[int, int] = {}
+    for same in (lambda x: (*whole(x), x.basis), whole, lambda x: (_key(x.target), x.description)):
+        for i, before in enumerate(old):
+            if i in pairs or (before.target is None and not before.description):
+                continue
+            for j, after in enumerate(new):
+                if j not in pairs.values() and same(before) == same(after):
+                    pairs[i] = j
+                    break
+    for i, before in enumerate(old):
+        if i not in pairs and i < len(new) and i not in pairs.values() and whole(before)[:4] == whole(new[i])[:4]:
+            pairs[i] = i
+    return pairs
+
+
+def remap_turns(tp_id: str, old: TestPlanContent, new: TestPlanContent) -> None:
+    """Keep each clarification turn on its check after an edit. Turns are addressed by position
+    ("expected[1]"), and the editor can add and remove checks: without this an open question
+    would move to a neighbour and its answer would rewrite the wrong check. The turn of a check
+    removed from a surviving case is dropped; a removed case's turns stay (tc_ids are never
+    reused, so they can't reach another check)."""
+    if not store.exists(clarification_path(tp_id)):
+        return
+
+    def sections(content: TestPlanContent) -> dict[tuple[str, str], list]:
+        return {
+            (case.tc_id, kind): items
+            for case in content.cases
+            for kind, items in (("preconditions", case.preconditions), ("expected", case.expected))
+        }
+
+    before, after = sections(old), sections(new)
+    moves = {key: _moved(items, after.get(key, [])) for key, items in before.items()}
+
+    def change(current: dict) -> dict:
+        kept = []
+        for turn in current.get("turns", []):
+            m = _ITEM_PATH.match(turn["path"])
+            key, index = (turn["tc_id"], m.group(1)), int(m.group(2))
+            if turn["tc_id"] not in {tc_id for tc_id, _ in after}:
+                kept.append(turn)
+            elif index in moves.get(key, {}):
+                kept.append({**turn, "path": f"{key[1]}[{moves[key][index]}]"})
+        return {"turns": kept}
+
+    store.update_json(clarification_path(tp_id), change, expected_rev=None)
+
+
 def _to_edit_check(item: Precondition | ExpectedResult, model_cls: type) -> EditPrecondition:
     return model_cls(
         target=item.target,

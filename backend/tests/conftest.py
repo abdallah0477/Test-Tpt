@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from app.utils import agent_loop, model_client, runner_client
+from app.utils import agent_loop, model_client, run_state, runner_client
 from app.utils.config import get_config
 
 
@@ -21,6 +21,7 @@ def data_dir(tmp_path, monkeypatch, request):
         monkeypatch.setattr(model_client, "cloud_transport", httpx.MockTransport(_no_network))
     model_client.reset()
     agent_loop.clear_cache()
+    run_state.reset()
     get_config.cache_clear()
     yield tmp_path / "data"
     get_config.cache_clear()

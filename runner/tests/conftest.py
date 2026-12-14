@@ -16,6 +16,8 @@ from app.worker import Worker  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SLOW_SECONDS = 3
+SECRET = "sup3r-" + "s3cret-" + "session-value"  # the login cookie
+TOKEN = "sup3r-" + "s3cret-" + "stored-token"  # its local storage
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
@@ -44,13 +46,27 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         self.hits.append(self.path)
-        if path == "/account":
+        if path == "/leave":  # a redirect to the other origin
+            self.send_response(302)
+            self.send_header("Location", self.other_origin + "/signin.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/account":
             self.send_response(302)
             self.send_header("Location", "/signin.html")
             self.send_header("Content-Length", "0")
             self.end_headers()
         elif path == "/setcookie":
             self.send_html("<p>cookie set</p>", {"Set-Cookie": "session=letmein; Path=/; HttpOnly"})
+        elif path == "/signin":  # a cookie login; the value is long enough to be searched for
+            # ?big adds more local storage than a pipe holds at once
+            big = "localStorage.setItem('big', 'x'.repeat(300000));" if "big" in self.path else ""
+            script = f"<script>localStorage.setItem('token', '{TOKEN}');{big}</script>"
+            self.send_html(f"<p>signed in</p>{script}", {"Set-Cookie": f"sid={SECRET}; Path=/; HttpOnly"})
+        elif path == "/private":
+            signed_in = f"sid={SECRET}" in (self.headers.get("Cookie") or "")
+            button = "<button>Your account</button>" if signed_in else "<a href='/signin.html'>Please sign in</a>"
+            self.send_html(f"<!doctype html><main>{button}</main>")
         elif path == "/whoami":
             logged_in = "session=letmein" in (self.headers.get("Cookie") or "")
             button = "<button>Welcome back</button>" if logged_in else "<a href='/signin.html'>Please sign in</a>"

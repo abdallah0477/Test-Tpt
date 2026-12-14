@@ -4,7 +4,7 @@ Feature-written text (instructions, task) is trusted. The Findings in Scope, the
 the tester's clarification answers and the page URLs go into data blocks only.
 """
 
-from contracts import Session, TestPlanContent
+from contracts import RunCase, Session, TestCase, TestPlanContent
 
 from app.utils import prompting
 from app.utils.agent_loop import LoopScope
@@ -128,3 +128,100 @@ def plan_clarification_check(item: plan.OpenAssumption, scope: LoopScope):
         return problems
 
     return check
+
+
+# ---------------------------------------------------------------- revision (Story 7.3)
+
+REVISION_INSTRUCTIONS = """One test case was run and the tester commented on the result. Propose a revised version \
+of that ONE case, as the only entry of `cases`, using ONLY the Findings in the findings data. The data holds the \
+case (current_case), what happened when it ran (test_result; its step and expected result numbers count from 1) and \
+the tester's comments (tester_feedback, oldest first).
+
+First judge the failure from the tester's comments. When they say something in the TEST is wrong (a username, \
+password or other value, an element, a step, an expected text), the test is at fault: set `application_fault` to \
+false and `fault_reason` to null, and make that change. A value the website accepts that differs from the one in \
+current_case is a mistake in the test, not in the website. Only when the comments say the WEBSITE itself is broken \
+(a bug, an error page, something that should work and does not) set `application_fault` to true, with one sentence \
+in `fault_reason`, and copy the case unchanged.
+
+Rules for the revised case:
+- Start from current_case and copy everything the comments don't ask you to change, exactly as it is.
+- Keep every precondition and every expected result: never remove one, never change its `finding_id`, `check` or \
+`attribute`, and never empty its `value`. You may change a `value` or a `description`, change steps, and add \
+preconditions or expected results.
+- Never change an expected result only to make a failing test pass when the application is wrong.
+- `title` and `text` stay as current_case's title and purpose; `refs` are every finding_id the case uses.
+- Steps: every action except goto has a `finding_id`; fill, select, press and goto need a `value`. Never invent \
+finding_ids."""
+
+MESSAGE_LIMIT = 500
+STACK_LIMIT = 800
+
+
+def _clip(text: str | None, limit: int) -> str | None:
+    """Keep the start and the end of a long message or stack."""
+    if text is None or len(text) <= limit:
+        return text
+    head = limit // 2
+    return f"{text[:head]} ...[truncated]... {text[-(limit - head) :]}"
+
+
+def _case_data(case: TestCase, scope: LoopScope) -> dict:
+    """The case in the shape the model answers in."""
+
+    def fid(target) -> str | None:
+        return scope.model_id(target) if target else None
+
+    def checks(items) -> list[dict]:
+        return [
+            {
+                "description": x.description or "",
+                "finding_id": fid(x.target),
+                "check": x.check.value if x.check else None,
+                "attribute": x.attribute,
+                "value": x.value,
+            }
+            for x in items
+        ]
+
+    return {
+        "title": case.title,
+        "purpose": case.purpose,
+        "preconditions": checks(case.preconditions),
+        "steps": [{"action": s.action.value, "finding_id": fid(s.target), "value": s.value} for s in case.steps],
+        "expected": checks(case.expected),
+    }
+
+
+def revision_parts(
+    case: TestCase,
+    result: RunCase,
+    feedback: list[str],
+    goal: str | None,
+    scope: LoopScope,
+    *,
+    plan_moved: bool,
+) -> prompting.PromptParts:
+    outcome = {
+        "status": result.status,
+        "failed_at": result.failed_at,
+        "message": _clip(result.message, MESSAGE_LIMIT),
+        "stack": _clip(result.stack, STACK_LIMIT),
+        "note": result.note,
+    }
+    if plan_moved:
+        outcome["plan_changed_since_this_run"] = True
+    return prompting.PromptParts(
+        instructions=REVISION_INSTRUCTIONS + (PAGES_INSTRUCTIONS if scope.more else ""),
+        task="Propose the revised case now as JSON.",
+        inspection_id=scope.inspection.inspection_id,
+        findings=list(scope.in_scope().values()),
+        goal=goal,
+        page_of=scope.page_numbers(),
+        extra={
+            **(_pages(scope) if scope.more else {}),
+            "current_case": _case_data(case, scope),
+            "test_result": {k: v for k, v in outcome.items() if v is not None},
+            "tester_feedback": feedback,
+        },
+    )

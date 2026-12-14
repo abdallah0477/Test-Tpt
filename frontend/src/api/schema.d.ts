@@ -826,6 +826,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/test_design/plans/{tp_id}/revise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revise Case
+         * @description Ask the model for a revision of one case from the tester's feedback; stored as a proposal.
+         */
+        post: operations["revise_case_api_v1_test_design_plans__tp_id__revise_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Proposals
+         * @description The open proposals of this plan, at most one per case.
+         */
+        get: operations["list_proposals_api_v1_test_design_plans__tp_id__proposals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/proposals/{response_id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Proposal
+         * @description Save the proposed case as a new plan version, which needs G1 again.
+         */
+        post: operations["accept_proposal_api_v1_test_design_plans__tp_id__proposals__response_id__accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test_design/plans/{tp_id}/proposals/{response_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Proposal
+         * @description Drop an open proposal; the plan is not touched.
+         */
+        post: operations["discard_proposal_api_v1_test_design_plans__tp_id__proposals__response_id__discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/codegen/code": {
         parameters: {
             query?: never;
@@ -994,6 +1074,179 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/execution/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Run
+         * @description Record a G3 Approval of any version with G2 and the hash the tester reviewed.
+         */
+        post: operations["approve_run_api_v1_execution_approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/approve-rerun": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Rerun
+         * @description Record a G4 Approval: one more run of a version that has already run.
+         */
+        post: operations["approve_rerun_api_v1_execution_approve_rerun_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Version Approvals
+         * @description Read only: nothing is recorded. The gates are still checked when a run is started.
+         */
+        get: operations["version_approvals_api_v1_execution_approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runs */
+        get: operations["list_runs_api_v1_execution_runs_get"];
+        put?: never;
+        /**
+         * Start Run
+         * @description Run an approved version in the Runner's visible browser.
+         */
+        post: operations["start_run_api_v1_execution_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["get_run_api_v1_execution_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/runs/{run_id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Feedback
+         * @description Every comment on this run's tests, oldest first.
+         */
+        get: operations["list_feedback_api_v1_execution_runs__run_id__feedback_get"];
+        put?: never;
+        /**
+         * Add Feedback
+         * @description Append a comment on one finished test. Nothing else changes: a revision is asked for separately.
+         */
+        post: operations["add_feedback_api_v1_execution_runs__run_id__feedback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/runs/{run_id}/cases/{tc_id}/screenshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Screenshot */
+        get: operations["screenshot_api_v1_execution_runs__run_id__cases__tc_id__screenshot_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/runs/{run_id}/cases/{tc_id}/trace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Trace */
+        get: operations["trace_api_v1_execution_runs__run_id__cases__tc_id__trace_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/execution/events/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Events */
+        get: operations["run_events_api_v1_execution_events__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1051,6 +1304,15 @@ export interface components {
             /** Content Sha256 */
             content_sha256: string;
         };
+        /** ApproveRunRequest */
+        ApproveRunRequest: {
+            /** Code Id */
+            code_id: string;
+            /** Version */
+            version: number;
+            /** Content Sha256 */
+            content_sha256: string;
+        };
         /** AssistantJob */
         AssistantJob: {
             /**
@@ -1100,7 +1362,7 @@ export interface components {
              * @default summary
              * @enum {string}
              */
-            mode: "summary" | "clarification" | "suggestions" | "test_plan" | "plan_clarification";
+            mode: "summary" | "clarification" | "suggestions" | "test_plan" | "plan_clarification" | "plan_revision";
             sections?: components["schemas"]["ResponseSections"];
             validation: components["schemas"]["ResponseValidation"];
             /**
@@ -1137,6 +1399,28 @@ export interface components {
             session_id: string;
             /** Origins */
             origins?: string[];
+        };
+        /**
+         * CaseChange
+         * @description One difference between a proposed case and the case it revises. `index` points into the proposed
+         *     list, `previous_index` into the revised case's list (both from 0); an added item has no
+         *     `previous_index`, a removed one no `index`. Only steps are ever removed.
+         */
+        CaseChange: {
+            /**
+             * Section
+             * @enum {string}
+             */
+            section: "preconditions" | "steps" | "expected";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "changed" | "added" | "removed";
+            /** Index */
+            index?: number | null;
+            /** Previous Index */
+            previous_index?: number | null;
         };
         /**
          * CheckKind
@@ -1437,6 +1721,16 @@ export interface components {
         /** FailedData */
         FailedData: {
             error: components["schemas"]["ErrorBody"];
+        };
+        /** FeedbackRequest */
+        FeedbackRequest: {
+            /** Tc Id */
+            tc_id: string;
+            /**
+             * Text
+             * @description What the tester says about this test's result
+             */
+            text: string;
         };
         /** FilterPreview */
         FilterPreview: {
@@ -2032,6 +2326,57 @@ export interface components {
             /** Confidence */
             confidence?: number | null;
         };
+        /**
+         * PlanProposal
+         * @description A proposed revision of one test case, stored beside the plan
+         *     (artifacts/test_plan/{tp}/proposals.json, v1/test_design) until it is accepted or discarded.
+         */
+        PlanProposal: {
+            /** Tp Id */
+            tp_id: string;
+            /** Tc Id */
+            tc_id: string;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Response Id
+             * @description The model response behind it; also names the proposal
+             */
+            response_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+            /**
+             * Base Version
+             * @description The plan version whose case was revised
+             */
+            base_version: number;
+            /**
+             * Run Plan Version
+             * @description The plan version the run's code was generated from
+             */
+            run_plan_version: number;
+            /**
+             * Plan Moved
+             * @description The plan changed since the run: the latest case was revised
+             */
+            plan_moved: boolean;
+            /**
+             * Application Warning
+             * @description Set when the failure looks like a fault in the application
+             */
+            application_warning?: string | null;
+            previous: components["schemas"]["TestCase"];
+            /** @description The case as accepting would save it */
+            case: components["schemas"]["TestCase"];
+            /**
+             * Changes
+             * @description Empty: the revision changes nothing
+             */
+            changes?: components["schemas"]["CaseChange"][];
+        };
         /** PlanRequest */
         PlanRequest: {
             /** Session Id */
@@ -2155,6 +2500,145 @@ export interface components {
              * @default 0
              */
             blocked_count: number;
+        };
+        /**
+         * ReviseRequest
+         * @description Body of POST /plans/{tp_id}/revise: the run and test whose feedback the revision answers.
+         */
+        ReviseRequest: {
+            /** Run Id */
+            run_id: string;
+            /** Tc Id */
+            tc_id: string;
+        };
+        /** Run */
+        Run: {
+            /** Run Id */
+            run_id: string;
+            /** Code Id */
+            code_id: string;
+            /** Version */
+            version: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "finished";
+            /** @description The stored run, once finished */
+            result?: components["schemas"]["RunResult"] | null;
+        };
+        /**
+         * RunCase
+         * @description One test's outcome. `screenshot` and `trace` are relative to out/{run_id}/ from the Runner,
+         *     and relative to data/ once stored.
+         */
+        RunCase: {
+            /** Tc Id */
+            tc_id: string;
+            /** Test Name */
+            test_name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "passed" | "failed" | "error" | "timeout";
+            /** Duration Ms */
+            duration_ms: number;
+            /**
+             * Failed At
+             * @description The failing step or check, in plain words
+             */
+            failed_at?: string | null;
+            /** Message */
+            message?: string | null;
+            /** Stack */
+            stack?: string | null;
+            /**
+             * Screenshot
+             * @description End-of-test screenshot
+             */
+            screenshot?: string | null;
+            /**
+             * Trace
+             * @description Playwright trace (.zip)
+             */
+            trace?: string | null;
+            /**
+             * Note
+             * @description Why evidence is missing, e.g. the test was killed
+             */
+            note?: string | null;
+        };
+        /**
+         * RunFeedback
+         * @description One line of runs/{run}/feedback.jsonl, appended by v1/execution: what the tester said about one test.
+         */
+        RunFeedback: {
+            /** Tc Id */
+            tc_id: string;
+            /** Text */
+            text: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+        };
+        /**
+         * RunResult
+         * @description out/{run_id}/result.json, and (with data/ paths) runs/{run_id}/run.json.
+         *
+         *     A job the Runner refused has a `reason` and no cases; the backend lists every test as `error`.
+         */
+        RunResult: {
+            /** Run Id */
+            run_id: string;
+            /** Code Id */
+            code_id: string;
+            /** Version */
+            version: number;
+            /** Content Sha256 */
+            content_sha256: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "passed" | "failed";
+            /**
+             * Reason
+             * @description Why the run as a whole did not complete
+             */
+            reason?: string | null;
+            /** Cases */
+            cases?: components["schemas"]["RunCase"][];
+            /**
+             * Browser Ms
+             * @description Runner browser time; never model time
+             */
+            browser_ms: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Login Reused
+             * @description The tests started with the tester's manual login, so they have no trace
+             * @default false
+             */
+            login_reused: boolean;
+        };
+        /** RunStarted */
+        RunStarted: {
+            /** Run Id */
+            run_id: string;
+            /** Job Id */
+            job_id: string;
+            /**
+             * Queue Position
+             * @default 0
+             */
+            queue_position: number;
         };
         /**
          * Scope
@@ -2294,6 +2778,24 @@ export interface components {
              * @description http(s) URL to inspect
              */
             url: string;
+        };
+        /** StartRunRequest */
+        StartRunRequest: {
+            /** Code Id */
+            code_id: string;
+            /** Version */
+            version: number;
+            /**
+             * Reuse Login
+             * @description Start every test signed in as in the Runner's browser (cookies and local storage); no trace
+             * @default false
+             */
+            reuse_login: boolean;
+            /**
+             * Tc Ids
+             * @description Rerun only these tests; all when omitted. The first run is always all tests
+             */
+            tc_ids?: string[] | null;
         };
         /**
          * StepAction
@@ -2687,6 +3189,22 @@ export interface components {
              * @description Follow it on GET /api/v1/codegen/events/{job_id}
              */
             job_id: string;
+        };
+        /**
+         * VersionApprovals
+         * @description What the tester has approved for one code version, so a reload shows the same buttons.
+         */
+        VersionApprovals: {
+            /**
+             * Approved
+             * @description A G3 approval exists for exactly this version and hash
+             */
+            approved: boolean;
+            /**
+             * Rerun Approved
+             * @description A G4 approval is recorded and no run has used it yet
+             */
+            rerun_approved: boolean;
         };
         /** VersionRef */
         VersionRef: {
@@ -4181,6 +4699,138 @@ export interface operations {
             };
         };
     };
+    revise_case_api_v1_test_design_plans__tp_id__revise_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_proposals_api_v1_test_design_plans__tp_id__proposals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanProposal"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_proposal_api_v1_test_design_plans__tp_id__proposals__response_id__accept_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
+            path: {
+                tp_id: string;
+                response_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestPlanEditResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discard_proposal_api_v1_test_design_plans__tp_id__proposals__response_id__discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tp_id: string;
+                response_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanProposal"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_code_api_v1_codegen_code_get: {
         parameters: {
             query: {
@@ -4455,6 +5105,362 @@ export interface operations {
         };
     };
     verify_events_api_v1_codegen_events__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSE stream of contracts SseEvent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobQueuedEvent"] | components["schemas"]["JobProgressEvent"] | components["schemas"]["JobDoneEvent"] | components["schemas"]["JobFailedEvent"];
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_run_api_v1_execution_approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_rerun_api_v1_execution_approve_rerun_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    version_approvals_api_v1_execution_approvals_get: {
+        parameters: {
+            query: {
+                code_id: string;
+                version: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionApprovals"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runs_api_v1_execution_runs_get: {
+        parameters: {
+            query: {
+                code_id: string;
+                version: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_run_api_v1_execution_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_api_v1_execution_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_feedback_api_v1_execution_runs__run_id__feedback_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunFeedback"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_feedback_api_v1_execution_runs__run_id__feedback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedbackRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunFeedback"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    screenshot_api_v1_execution_runs__run_id__cases__tc_id__screenshot_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                tc_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description PNG image */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trace_api_v1_execution_runs__run_id__cases__tc_id__trace_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                tc_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Playwright trace */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_events_api_v1_execution_events__job_id__get: {
         parameters: {
             query?: never;
             header?: never;

@@ -219,7 +219,7 @@ def test_approve_records_g2_for_the_exact_version(client):
     assert approve(client, v1).status_code == 200  # re-approving is allowed
     assert len(g2(s)) == 2
 
-    with pytest.raises(gates.GateNotImplementedError):  # G2 alone runs nothing
+    with pytest.raises(gates.GateError, match="G3"):  # G2 alone runs nothing
         gates.require("execution.run", s.ses, v1["code_id"], 1)
 
 

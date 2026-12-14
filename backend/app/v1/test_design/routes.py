@@ -14,6 +14,11 @@ clarify are refused (409 findings_over_budget) instead of leaving some out.
 A vague goal is refused (409 needs_clarification) instead of guessed: the client asks the
 clarification question through /api/v1/assistant/clarify, as for the Scope summary.
 
+Revision (Story 7.3): POST /plans/{tp_id}/revise {run_id, tc_id} (needs feedback on that test) -> {job_id}
+-> SSE -> job_done {result_kind "proposal", response_id} -> GET /plans/{tp_id}/proposals
+-> POST /plans/{tp_id}/proposals/{response_id}/accept (If-Match: <version>) -> vN+1 (needs G1 again) | .../discard
+The run and its feedback are only read (v1/execution writes them).
+
 Plan clarification (Stories 5.3, 6.2): POST /plans/{tp_id}/clarify -> {job_id} -> SSE /events/{job_id}
 -> open assumption left: job_done {result_kind "clarification", response_id} (model-phrased)
    -> POST /plans/{tp_id}/clarification {response_id} stores the turn (reason "assumption")
@@ -31,7 +36,12 @@ from contracts import (
     Gate,
     Inspection,
     PlanClarificationTurn,
+    PlanProposal,
+    RunCase,
+    RunFeedback,
+    RunResult,
     SseEvent,
+    TestCodeContent,
     TestPlanContent,
     VersionEnvelope,
     VersionRef,
@@ -47,7 +57,7 @@ from app.utils.code_render import unrenderable
 from app.utils.config import get_config
 from app.utils.errors import ApiError
 from app.utils.events import event_response
-from app.v1.test_design import plan, prompts
+from app.v1.test_design import plan, prompts, revise
 from app.v1.test_design.schemas import (
     ApprovePlanRequest,
     ClarificationAnswerRequest,
@@ -57,6 +67,8 @@ from app.v1.test_design.schemas import (
     PlanDraft,
     PlanJob,
     PlanRequest,
+    ReviseRequest,
+    RevisionDraft,
     TestPlanEditResult,
     TestPlanSummary,
     TestPlanVersion,
@@ -328,6 +340,7 @@ def edit_plan(tp_id: str, body: EditPlanRequest, if_match: str | None = Header(d
             "the plan changed since this edit was based on it",
             {"latest_version": exc.current_rev},
         ) from exc
+    plan.remap_turns(tp_id, stored.content, content)
 
     return TestPlanEditResult(**_fields(envelope, store.list_versions(KIND, tp_id)), changed=True)
 
@@ -526,3 +539,167 @@ def approve_plan(tp_id: str, body: ApprovePlanRequest) -> Approval:
         target=VersionRef(kind=KIND, id=tp_id, version=stored.version),
         content_sha256=stored.content_sha256,
     )
+
+
+# ---------------------------------------------------------------- revision (Story 7.3)
+#
+# Nothing is revised without the tester's feedback, and nothing is applied without their accept.
+# The run is evidence only: it is read through the store and never written here.
+
+_FAULT_WARNING = "This failure looks like a fault in the application"
+
+
+def _run_case(run_id: str, tc_id: str) -> tuple[RunResult, RunCase, TestCodeContent]:
+    """One finished test of a run, and the code it ran."""
+    if not is_id(run_id, "run") or not store.exists(f"runs/{run_id}/request.json"):
+        raise ApiError(404, "run_not_found", f"run {run_id} is not stored")
+    if not store.exists(f"runs/{run_id}/run.json"):
+        raise ApiError(409, "run_not_finished", f"run {run_id} has not finished yet")
+    result = RunResult.model_validate(store.read_json(f"runs/{run_id}/run.json"))
+    case = next((c for c in result.cases if c.tc_id == tc_id), None)
+    if case is None:
+        raise ApiError(404, "case_not_found", f"run {run_id} has no result for {tc_id}")
+    code = store.read_version("test_code", result.code_id, result.version)
+    return result, case, TestCodeContent.model_validate(code.content)
+
+
+def _case_of(content: TestPlanContent, tc_id: str):
+    return next((c for c in content.cases if c.tc_id == tc_id), None)
+
+
+@router.post("/plans/{tp_id}/revise", response_model=PlanJob, status_code=202)
+async def revise_case(tp_id: str, body: ReviseRequest) -> PlanJob:
+    """Ask the model for a revision of one case from the tester's feedback; stored as a proposal."""
+    stored = _version(tp_id)
+    _, result, code = _run_case(body.run_id, body.tc_id)
+    if code.tp_id != tp_id:
+        raise ApiError(409, "run_of_another_plan", f"run {body.run_id} did not run code of this plan")
+    case = _case_of(stored.content, body.tc_id)
+    if case is None:
+        raise ApiError(409, "case_deleted", f"{body.tc_id} is no longer part of the plan")
+    feedback = [
+        f.text
+        for f in map(RunFeedback.model_validate, store.read_jsonl(f"runs/{body.run_id}/feedback.jsonl"))
+        if f.tc_id == body.tc_id
+    ]
+    if not feedback:
+        raise ApiError(409, "no_feedback", "give feedback on this test before asking for a revision")
+    scope = _clarify_scope(stored.session_id, stored.content)
+    plan_moved = stored.version != code.plan_version
+    parts = prompts.revision_parts(case, result, feedback, stored.content.goal, scope, plan_moved=plan_moved)
+    _require_fits(parts)
+    await _require_model()
+
+    async def runner(job: jobs.Job) -> DoneData:
+        loop = await agent_loop.run(
+            FEATURE,
+            RevisionDraft,
+            parts,
+            scope,
+            session_id=stored.session_id,
+            mode="plan_revision",
+            check=revise.check_revision(case, scope),
+            response_id=job.job_id,
+            progress=job.progress,
+        )
+        response = loop.response
+        draft = loop.output if isinstance(loop.output, RevisionDraft) else None
+        if draft is None or not draft.cases:
+            raise jobs.JobError(
+                "no_proposal",
+                "No revision was proposed: every draft removed or weakened a check or broke the plan's rules.",
+                {"response_id": response.response_id, "errors": response.validation.errors},
+            )
+        proposed, changes, _ = revise.merge(case, plan.to_case(draft.cases[0], case.tc_id, scope))
+        warning = None
+        if draft.application_fault:
+            reason = (draft.fault_reason or "").strip()[:300]
+            warning = f"{_FAULT_WARNING}: {reason}" if reason else f"{_FAULT_WARNING}."
+        revise.save_proposal(
+            PlanProposal(
+                tp_id=tp_id,
+                tc_id=case.tc_id,
+                run_id=body.run_id,
+                response_id=response.response_id,
+                base_version=stored.version,
+                run_plan_version=code.plan_version,
+                plan_moved=plan_moved,
+                application_warning=warning,
+                previous=case,
+                case=proposed,
+                changes=changes,
+            )
+        )
+        return DoneData(result_kind="proposal", result_id=response.response_id, response_id=response.response_id)
+
+    job = jobs.start(agent_loop.allocate_response_id(), stored.session_id, runner)
+    return PlanJob(job_id=job.job_id)
+
+
+@router.get("/plans/{tp_id}/proposals", response_model=list[PlanProposal])
+def list_proposals(tp_id: str) -> list[PlanProposal]:
+    """The open proposals of this plan, at most one per case."""
+    _version(tp_id)
+    return revise.load_proposals(tp_id)
+
+
+def _proposal(tp_id: str, response_id: str) -> PlanProposal:
+    found = next((p for p in revise.load_proposals(tp_id) if p.response_id == response_id), None)
+    if found is None:
+        raise ApiError(404, "proposal_not_found", f"no open proposal {response_id}")
+    return found
+
+
+@router.post("/plans/{tp_id}/proposals/{response_id}/accept", response_model=TestPlanEditResult)
+def accept_proposal(tp_id: str, response_id: str, if_match: str | None = Header(default=None)) -> TestPlanEditResult:
+    """Save the proposed case as a new plan version, which needs G1 again."""
+    expected_version = _parse_if_match(if_match)
+    stored = _version(tp_id)
+    if expected_version != stored.version:
+        raise ApiError(409, "version_conflict", "the plan changed", {"latest_version": stored.version})
+    proposal = _proposal(tp_id, response_id)
+    current = _case_of(stored.content, proposal.tc_id)
+    if current is None:
+        raise ApiError(409, "case_deleted", f"{proposal.tc_id} is no longer part of the plan")
+    if current != proposal.previous:  # accepting would undo the newer edit
+        raise ApiError(
+            409, "proposal_outdated", f"{proposal.tc_id} changed since this proposal was made; revise it again"
+        )
+
+    inspections = _plan_inspections(stored.content)
+    body = revise.build_accept_edit(stored.content, proposal.case)
+    _, problems = plan.apply_edit(body, tp_id, inspections, stored.content)
+    if problems:
+        raise ApiError(422, "invalid_plan", "the proposal could not be applied", {"problems": problems})
+    # Only the revised case is replaced, with the proposal's basis: apply_edit would call a changed
+    # item observed when the page already shows it, and could relabel other cases.
+    content = stored.content.model_copy(
+        update={"cases": [proposal.case if c.tc_id == proposal.tc_id else c for c in stored.content.cases]}
+    )
+
+    if content_sha256(content.model_dump(mode="json")) == stored.content_sha256:
+        revise.remove_proposal(tp_id, response_id)
+        return TestPlanEditResult(**stored.model_dump(mode="json"), changed=False)
+    try:
+        envelope = store.append_version(
+            KIND,
+            tp_id,
+            content,
+            session_id=stored.session_id,
+            created_by="tester",
+            derived_from=[VersionRef(kind=KIND, id=tp_id, version=stored.version), *_inspection_refs(inspections)],
+            expected_version=expected_version,
+        )
+    except store.ConflictError as exc:
+        raise ApiError(409, "version_conflict", "the plan changed", {"latest_version": exc.current_rev}) from exc
+    revise.remove_proposal(tp_id, response_id)
+    return TestPlanEditResult(**_fields(envelope, store.list_versions(KIND, tp_id)), changed=True)
+
+
+@router.post("/plans/{tp_id}/proposals/{response_id}/discard", response_model=PlanProposal)
+def discard_proposal(tp_id: str, response_id: str) -> PlanProposal:
+    """Drop an open proposal; the plan is not touched."""
+    _version(tp_id)
+    proposal = _proposal(tp_id, response_id)
+    revise.remove_proposal(tp_id, response_id)
+    return proposal

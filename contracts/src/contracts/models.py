@@ -1,7 +1,8 @@
 """Stored and boundary models shared by the backend and the Runner (AD-3).
 
 Phase 1 models plus the version envelope (AD-5), and the Phase 2 content models
-as they are built: TestPlanContent (Story 5.1), TestCodeContent (Story 6.1). Repair and RunResult follow.
+as they are built: TestPlanContent (Story 5.1), TestCodeContent (Story 6.1). RunResult is in
+runner_api.py (Story 7.1); Repair follows.
 """
 
 from datetime import UTC, datetime
@@ -471,6 +472,48 @@ class TestPlanContent(Model):
         return self
 
 
+# ---------------------------------------------------------------- feedback and revision (Story 7.3)
+
+
+class RunFeedback(Model):
+    """One line of runs/{run}/feedback.jsonl, appended by v1/execution: what the tester said about one test."""
+
+    tc_id: str = Field(pattern=r"^tc_\d+$")
+    text: str = Field(min_length=1)
+    created_at: UtcDatetime = Field(default_factory=utc_now)
+
+
+class CaseChange(Model):
+    """One difference between a proposed case and the case it revises. `index` points into the proposed
+    list, `previous_index` into the revised case's list (both from 0); an added item has no
+    `previous_index`, a removed one no `index`. Only steps are ever removed."""
+
+    section: Literal["preconditions", "steps", "expected"]
+    status: Literal["changed", "added", "removed"]
+    index: int | None = Field(default=None, ge=0)
+    previous_index: int | None = Field(default=None, ge=0)
+
+
+class PlanProposal(Model):
+    """A proposed revision of one test case, stored beside the plan
+    (artifacts/test_plan/{tp}/proposals.json, v1/test_design) until it is accepted or discarded."""
+
+    tp_id: str
+    tc_id: str = Field(pattern=r"^tc_\d+$")
+    run_id: str
+    response_id: str = Field(description="The model response behind it; also names the proposal")
+    created_at: UtcDatetime = Field(default_factory=utc_now)
+    base_version: int = Field(ge=1, description="The plan version whose case was revised")
+    run_plan_version: int = Field(ge=1, description="The plan version the run's code was generated from")
+    plan_moved: bool = Field(description="The plan changed since the run: the latest case was revised")
+    application_warning: str | None = Field(
+        default=None, description="Set when the failure looks like a fault in the application"
+    )
+    previous: TestCase
+    case: TestCase = Field(description="The case as accepting would save it")
+    changes: list[CaseChange] = Field(default_factory=list, description="Empty: the revision changes nothing")
+
+
 # ---------------------------------------------------------------- test code (AD-12, Story 6.1)
 #
 # `content` of a test_code version. The .py files are always rendered from it
@@ -746,7 +789,9 @@ class AssistantResponse(Model):
     inspection_id: str | None = None
     feature: str
     created_at: UtcDatetime = Field(default_factory=utc_now)
-    mode: Literal["summary", "clarification", "suggestions", "test_plan", "plan_clarification"] = "summary"
+    mode: Literal["summary", "clarification", "suggestions", "test_plan", "plan_clarification", "plan_revision"] = (
+        "summary"
+    )
     sections: ResponseSections = Field(default_factory=ResponseSections)
     validation: ResponseValidation
     withheld_notice: str | None = Field(default=None, description="Shown when claims were blocked")

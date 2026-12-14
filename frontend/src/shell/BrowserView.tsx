@@ -1,5 +1,6 @@
 import { Icon } from './Icon'
 import { useEffect, useState } from 'react'
+import { OPEN_BROWSER_VIEW } from './browserViewEvents'
 
 // noVNC view of the Runner's visible browser. Override with VITE_NOVNC_URL in frontend/.env.local.
 const NOVNC_URL: string = import.meta.env.VITE_NOVNC_URL ?? 'http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale'
@@ -43,6 +44,16 @@ export function BrowserView() {
     return () => {
       cancelled = true
     }
+  }, [])
+
+  useEffect(() => {
+    function show() {
+      setOpen(true)
+      setEverOpened(true)
+      writeOpen(true)
+    }
+    window.addEventListener(OPEN_BROWSER_VIEW, show)
+    return () => window.removeEventListener(OPEN_BROWSER_VIEW, show)
   }, [])
 
   function toggle() {

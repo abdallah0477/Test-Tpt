@@ -16,6 +16,8 @@ Path owners (only writer) — keep this table in sync with the spine (AD-4):
     inspections/{ins}/inspection.json+blobs v1/inspection     write_once
     artifacts/{test_plan,test_code,repair}/{id}/v{n}.json     append_version
     artifacts/test_plan/{tp_id}/clarification.json  v1/test_design  update_json
+    artifacts/test_plan/{tp_id}/proposals.json      v1/test_design  update_json
+    runs/{run}/request.json                v1/execution       write_once
     runs/{run}/run.json + blobs            v1/execution       write_once
     runs/{run}/feedback.jsonl              v1/execution       append_jsonl
     usage/model_calls.jsonl                utils/model_client append_jsonl

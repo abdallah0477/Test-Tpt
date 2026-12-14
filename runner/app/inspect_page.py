@@ -30,6 +30,8 @@ from app import extract, locators
 
 Emit = Callable[[str, str], None]  # (step, message)
 
+DEFAULT_TIMEOUT_MS = 15000  # Playwright actions, in inspection and test contexts alike
+
 LOGIN_PATH = re.compile(r"(log-?in|sign-?in|signon|auth|sso)", re.IGNORECASE)
 FEW_ELEMENTS = 8
 CROP_PADDING = 8
@@ -86,6 +88,27 @@ def origin_of(url: str) -> str | None:
     if ":" in host:  # IPv6
         host = f"[{host}]"
     return f"{scheme}://{host}" if port in (None, default) else f"{scheme}://{host}:{port}"
+
+
+def context_options(width: int, height: int) -> dict:
+    """browser.new_context() arguments: test runs see pages exactly as inspection did."""
+    return {
+        "viewport": {"width": width, "height": height},
+        "device_scale_factor": 1,
+        "locale": "en-US",
+        "timezone_id": "UTC",
+        "service_workers": "block",  # a service worker could bypass the route allowlist
+    }
+
+
+def is_page_navigation(request: Any) -> bool:
+    """A tab navigating, as opposed to a subresource or a frame inside a page."""
+    if not request.is_navigation_request():
+        return False
+    try:
+        return request.frame.parent_frame is None
+    except PlaywrightError:
+        return True  # a new tab's first navigation has no frame yet
 
 
 def unreachable_reason(error: PlaywrightError, state: SessionState) -> str:

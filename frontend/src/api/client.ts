@@ -97,7 +97,14 @@ export function errorMessage(error: unknown): string {
  * "tc_1 preconditions[0]: text_contains can't read a field's value; ..."; [] for any other error. */
 export function problemLines(error: unknown): string[] {
   if (!(error instanceof ApiRequestError)) return []
-  const details = error.error.details as { problems?: unknown } | null | undefined
+  const details = error.error.details as { problems?: unknown; errors?: unknown } | null | undefined
+  // a request the schema itself refuses (422 validation_error) lists `errors` {loc, msg} instead
+  if (error.error.code === 'validation_error' && Array.isArray(details?.errors)) {
+    return details.errors.map(
+      (e: { loc?: unknown[]; msg?: string }) =>
+        `${(e.loc ?? []).filter((part) => part !== 'body').join(' ')}: ${(e.msg ?? '').replace(/^Value error, /, '')}`,
+    )
+  }
   const problems = details?.problems
   if (!Array.isArray(problems)) return []
   return problems.map((p: { tc_id?: string | null; path?: string; message?: string }) =>

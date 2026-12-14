@@ -1173,3 +1173,37 @@ def test_plan_version_lists_unrenderable_checks(client, fake):
     r = client.post(url, json={"text": "Call us"})
     assert r.status_code == 200, r.text
     assert (r.json()["unrenderable"], r.json()["approved"]) == ([], False)
+
+
+def test_a_clarification_turn_follows_its_check_through_an_edit(client, fake):
+    """Story 7.5: the editor adds and removes checks, and a turn is addressed by position."""
+    tp_id = one_plan(client, fake)
+    first = echeck(finding_id="f_003", check="visible", description="The first expectation")
+    second = echeck(finding_id="f_003", check="visible", description="The second expectation")
+    third = echeck(finding_id="f_003", check="visible", description="The third expectation")
+    tc_id = "tc_1"
+    assert edit(client, tp_id, [edit_case(tc_id=tc_id, expected=[first, second, third])]).status_code == 200
+    content = plan.TestPlanContent.model_validate(client.get(f"/api/v1/test_design/plans/{tp_id}").json()["content"])
+    for index in (0, 1):
+        item = plan.OpenAssumption(tc_id=tc_id, path=f"expected[{index}]", item=content.cases[0].expected[index])
+        plan.add_turn(tp_id, f"question {index}", item)
+
+    # the first check is removed and one is added: the second is now expected[0]
+    added = echeck(finding_id="f_003", check="visible", description="An added expectation")
+    response = edit(client, tp_id, [edit_case(tc_id=tc_id, expected=[second, third, added])], if_match="2")
+    assert response.status_code == 200, response.text
+
+    turns = plan.load_turns(tp_id)
+    assert [(t.question, t.path) for t in turns] == [("question 1", "expected[0]")]
+
+
+def test_a_turn_stays_with_a_check_that_is_reworded_or_given_a_new_value():
+    def item(description, value="a"):
+        return plan.ExpectedResult(
+            target=fref("f_003"), description=description, check="value_equals", value=value, basis="assumption"
+        )
+
+    one, two = item("first"), item("second")
+    assert plan._moved([one, two], [one, item("second, reworded")]) == {0: 0, 1: 1}
+    assert plan._moved([one, two], [one, item("second", value="b")]) == {0: 0, 1: 1}
+    assert plan._moved([one, two], [two]) == {1: 0}

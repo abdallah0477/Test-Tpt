@@ -38,7 +38,7 @@ from contracts import (
 )
 from fastapi import APIRouter, Header, Query, Response
 
-from app.utils import context, gates, jobs, store
+from app.utils import context, gates, jobs, run_state, store
 from app.utils.code_render import render_code, unrenderable
 from app.utils.errors import ApiError
 from app.utils.events import event_response
@@ -334,6 +334,7 @@ async def verify_code(code_id: str, body: VerifyCodeRequest) -> VerifyJob:
     content = TestCodeContent.model_validate(envelope.content)
     if body.current_page_of is not None and body.current_page_of not in content.inspection_ids:
         raise ApiError(404, "page_not_in_code", f"this code has no page of Inspection {body.current_page_of}")
+    run_state.require_idle()
     job = verify.start(code_id, envelope, content, body.current_page_of)
     return VerifyJob(job_id=job.job_id)
 

@@ -8,6 +8,7 @@ import type {
   EditPlanRequest,
   PlanClarificationTurn,
   PlanJob,
+  PlanProposal,
   TestPlanEditResult,
   TestPlanSummary,
   TestPlanVersion,
@@ -57,4 +58,22 @@ export function listPlanClarification(tpId: string): Promise<PlanClarificationTu
 
 export function approvePlan(tpId: string, body: ApprovePlanRequest): Promise<Approval> {
   return apiPost<Approval>(`/test_design/plans/${tpId}/approve`, body)
+}
+
+/** Story 7.3: propose a revision of one test from the feedback given on it; a job like the others. */
+export function reviseCase(tpId: string, runId: string, tcId: string): Promise<PlanJob> {
+  return apiPost<PlanJob>(`/test_design/plans/${tpId}/revise`, { run_id: runId, tc_id: tcId })
+}
+
+export function listProposals(tpId: string): Promise<PlanProposal[]> {
+  return apiGet<PlanProposal[]>(`/test_design/plans/${tpId}/proposals`)
+}
+
+/** `version` is the latest plan version the tester was looking at (sent as If-Match). */
+export function acceptProposal(tpId: string, responseId: string, version: number): Promise<TestPlanEditResult> {
+  return apiPost<TestPlanEditResult>(`/test_design/plans/${tpId}/proposals/${responseId}/accept`, {}, version)
+}
+
+export function discardProposal(tpId: string, responseId: string): Promise<PlanProposal> {
+  return apiPost<PlanProposal>(`/test_design/plans/${tpId}/proposals/${responseId}/discard`, {})
 }

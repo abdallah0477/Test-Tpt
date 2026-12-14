@@ -97,10 +97,12 @@ Dependency rule: `v1/*` → `utils/*` → `contracts/`, and `runner/` → `contr
 | `sessions/{ses}/responses/{resp}.json` | `utils/agent_loop` | write_once |
 | `inspections/{ins}/inspection.json` + blobs | `v1/inspection` (imports Runner output) | write_once, at terminal status |
 | `artifacts/test_plan/{tp}/v{n}.json` | `v1/test_design` (edits), `v1/versions` (restore) | append_version |
+| `artifacts/test_plan/{tp}/proposals.json` (open revision proposals, one per case) | `v1/test_design` | update_json |
 | `artifacts/test_code/{code}/v{n}.json` | `v1/codegen`, `v1/maintenance` (repair), `v1/versions` (restore) | append_version |
 | `artifacts/test_code/{code}/validation.jsonl` | `v1/codegen` | append_jsonl |
 | `artifacts/repair/{rep}/v{n}.json` | `v1/maintenance` | append_version |
-| `runs/{run}/run.json` + blobs | `v1/execution` (imports Runner output) | write_once |
+| `runs/{run}/request.json` (written when the Runner accepts the run) | `v1/execution` | write_once |
+| `runs/{run}/run.json` + blobs | `v1/execution` (imports Runner output) | write_once, after its blobs |
 | `runs/{run}/feedback.jsonl` | `v1/execution` | append_jsonl |
 | `usage/model_calls.jsonl` | `utils/model_client` | append_jsonl |
 
@@ -120,7 +122,7 @@ Binary files (screenshots, crops, traces) are referenced by a path relative to `
 |---|---|
 | Runner loads a URL | G0 for its origin |
 | `codegen.generate` | G1 on that test_plan version, with no expected result left as `assumption` |
-| `execution.run` | validation passed (AD-13) + G2 + G3 on that test_code version + G0 for every origin it uses |
+| `execution.run` | latest static and live records passed for its hash (AD-13) + G2 + G3 on that test_code version + G0 for every origin it opens (page addresses and `goto` values) |
 | `execution.rerun` (same code version) | G4 for this rerun |
 | `maintenance.apply` | G5 on that repair version. The resulting test_code version counts as G2-reviewed (the repair diff was the review) but still needs validation and G3 before it can run. |
 
@@ -192,6 +194,7 @@ Any edit creates an unapproved version, so the gate locks again. Open Clarificat
 - **Binds:** P2-Codegen, P2-Execution, P2-Maintenance
 - **Prevents:** a repair or revision that weakens an assertion to make a test pass.
 - **Rule:** A G5 repair may change only `content.page_objects` locators. `content.cases` must be canonical-JSON identical to the source version, and `maintenance.apply` checks this. Any change to steps or expected results is a new test_plan version that goes back through G1. A test that fails because the application is wrong is reported as failed and is never auto-revised.
+- **Feedback revisions (Story 7.3):** `v1/execution` appends the tester's comments on a finished test to `feedback.jsonl`; `v1/test_design` reads the run, its code version and the comments from the store and proposes a revision of that one case. Code refuses a draft that removes a precondition or expected result, changes its target, check or attribute, or empties the text it looks for. A proposal changes nothing until the tester accepts it (`If-Match` on the plan version, and the case unchanged since the proposal); every changed or added precondition or expected result is then an `assumption`, so the new plan version needs G1 again. A suspected application fault is a warning on the proposal; the run's result is not altered.
 
 ### AD-18: Separate, labeled timings [ADOPTED]
 - **Binds:** FR-19, FR-21, P2-Execution, P2-Versioning
@@ -203,7 +206,7 @@ Any edit creates an unapproved version, so the gate locks again. Open Clarificat
 - **Prevents:** generated code reaching host files or the shell; one job overwriting another's files; mismatched ids and result formats.
 - **Rule:**
   - **Image:** `FROM mcr.microsoft.com/playwright/python:v1.65.2-noble`, then `pip install playwright==1.65.2 pytest-playwright==0.10.0`. The image tag always equals the pinned version.
-  - **API:** `POST /inspect`, `/reinspect`, `/inspect_current`, `/verify_locators`, `/run_tests`, `/allow_origins`, `/close`, plus `GET /blocked` and `GET /events` (SSE). It runs on the internal compose network only.
+  - **API:** `POST /inspect`, `/reinspect`, `/inspect_current`, `/verify_locators`, `/run_tests`, `/has_login`, `/allow_origins`, `/close`, plus `GET /blocked`, `GET /runs/{job_id}` and `GET /events` (SSE). It runs on the internal compose network only.
   - **Hand use (Story 6.7):** the inspection context stays usable by hand between jobs, so the idle worker keeps serving its route handlers. `/inspect_current` captures the newest open tab without navigating; the backend stores the result only if the reported origin has G0. A blocked **top-level** navigation is listed by `/blocked`; approving it records G0 and `/allow_origins` takes it into the open context, after which the tester repeats the navigation. The Runner never navigates or submits to reach a page.
   - **Queue:** **one job at a time**, FIFO, with per-job and per-test timeouts from config.
   - **Hardening:** non-root user, `cap_drop: [ALL]`, `no-new-privileges`, read-only root filesystem with tmpfs, `pids_limit`, `mem_limit`, `shm_size: 1gb`, `init: true`, and no `docker.sock`.
@@ -211,6 +214,7 @@ Any edit creates an unapproved version, so the gate locks again. Open Clarificat
     - `tests/{job_id}/` holds the rendered files and a `manifest.json` with the hash and allowed origins. It is never modified once written.
     - `out/{job_id}/result.json` is a contracts RunResult or Inspection, with per-test status, duration, error, stack, screenshot and trace paths. A `DONE` marker is written last.
     - The backend allocates the `ins_`/`run_` id and uses it as `job_id`. It imports from `out/` only after `DONE`, then cleans up.
+  - **Test runs (Story 7.1):** one pytest subprocess per test, so a hung or crashed test costs only itself. The per-test limit is `execution.test_timeout_ms`; the run's limit grows with the number of tests. A test whose page lands on an unapproved origin (a redirect passes the route handler) fails. While a run is active the backend refuses inspect and verify requests (409 `run_in_progress`). A run that crashes, times out or is cut off by a restart is stored as failed with the reason. Any code version with G2 can be approved to run (G3), not only the latest. A version runs once on G3; each later run also needs its own rerun approval (G4, Story 7.4), recorded by `POST /execution/approve-rerun` only when the version has run and no G4 is left unused. A G4 is used up only by a run that is stored, and a rerun may name the tests to run (`tc_ids`, default all).
   - **Runner-owned conftest:** the Runner owns `conftest.py`, which creates a fresh context, applies the route allowlist and records timings. Codegen never emits fixtures. The Runner refuses a job whose manifest hash doesn't match.
   - **Display:** headed Chromium on Xvfb, shown through **noVNC** (x11vnc + websockify) on `127.0.0.1:6080`, which the UI can embed. X11 passthrough is an optional mode on Linux only.
   - **Host access:** `extra_hosts: host.docker.internal:host-gateway`, so instructor sites hosted on the laptop are reachable.
@@ -218,7 +222,7 @@ Any edit creates an unapproved version, so the gate locks again. Open Clarificat
 ### AD-20: Sessions and browser contexts [ADOPTED]
 - **Binds:** FR-7, FR-9, FR-10, FR-13, P2-Execution
 - **Prevents:** test results depending on state left over from inspection; goal or scope state duplicated across features.
-- **Rule:** A Session holds the Testing goal history, current Scope (one Inspection plus FindingRefs) and filters, plus the clarification data from AD-16, all in `session.json` and owned by `v1/session`. The Runner keeps one long-lived inspection context per Session for manual login and re-inspection (FR-7). **Every test run gets a fresh browser context.** Contexts are never shared between inspection and test runs. Any future mechanism for logging in during tests must enter only through the Runner's conftest and never persist a secret under `data/`.
+- **Rule:** A Session holds the Testing goal history, current Scope (one Inspection plus FindingRefs) and filters, plus the clarification data from AD-16, all in `session.json` and owned by `v1/session`. The Runner keeps one long-lived inspection context per Session for manual login and re-inspection (FR-7). **Every test run gets a fresh browser context.** Contexts are never shared between inspection and test runs. Any mechanism for logging in during tests enters only through the Runner's conftest and never persists a secret under `data/`. **Login reuse (Story 7.2)** is the one mechanism: opt-in per run (`reuse_login`, off by default). At the start of the run the Runner reads the inspection context once (it is only read) and keeps the cookies and local storage of approved origins, never session storage or IndexedDB. Each test's fresh context gets the same copy, passed to the test subprocess through an inherited pipe: never a file, environment variable, argument, log, result or response to the backend. Such a run records no trace (traces record cookies), keeps no process output, and hides the stored values if a failure message quotes them; screenshots and failure details stay. The run record stores only `login_reused: true`. With no cookie or local storage for the code's origins, the backend refuses the run before storing anything (409 `no_login`, asked with `POST /has_login`); if the login is gone once the run is accepted, the run fails and no test runs.
 
 ### AD-21: One-command deployment, with Ollama on the host [ADOPTED]
 - **Binds:** NFR-4, NFR-5, FR-26, all components
@@ -339,7 +343,7 @@ data/
   artifacts/test_code/{code}/v{n}.json
   artifacts/test_code/{code}/validation.jsonl   # static (6.3) / live (6.4) validation records
   artifacts/repair/{rep}/v{n}.json
-  runs/{run}/run.json, feedback.jsonl, screenshots/, trace.zip
+  runs/{run}/request.json, run.json, feedback.jsonl, screenshots/{tc}.png, traces/{tc}.zip
   usage/model_calls.jsonl
 ```
 
@@ -352,7 +356,7 @@ backend/app/
   utils/              # store, gates, model_client, runner_client, agent_loop, prompting, confidence, events, config
   v1/                 # inspection, session, assistant, test_design, codegen, execution, maintenance, versions, usage
 runner/
-  app/                # api, queue, extract.py, locators.py, conftest.py, run_tests.py, display (Xvfb/noVNC)
+  app/                # api, worker, extract.py, locators.py, job_conftest.py, run_tests.py
   Dockerfile
 frontend/src/
   api/                # generated types + TanStack Query hooks

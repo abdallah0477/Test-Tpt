@@ -11,6 +11,9 @@ HTTP (base URL = config runner.url):
                                        POST /verify_locators -> JobAccepted
     verify_current(session_id, job_id, locators)
                                        POST /verify_locators, current_page (no load: the newest tab as it is)
+    has_login(session_id, origins)     POST /has_login -> bool; nothing of the login comes back
+    run_tests(manifest, files)         tests/{run_id}/ on the exchange volume, then POST /run_tests
+    run_active(run_id)                 GET  /runs/{run_id} -> bool, or None if the Runner can't say
     close(session_id)                  POST /close
     stream_events(job_id)              GET  /events?job_id=  -> async iterator of contracts SseEvent
 
@@ -20,9 +23,13 @@ gates.approved_origins(session) as the allow-list (AD-15).
 Exchange volume (config runner.exchange_dir), written by the Runner:
     out/{job_id}/result.json, screenshot.png, crops/{finding_id}.png, DONE (last)
 A locator check (vfy_) writes only result.json and DONE.
-Read with result_ready(), read_result() / read_check_result(), read_blob(); remove with cleanup().
+A test run (run_) writes result.json, cases/{tc_id}.png and .zip, and DONE. Its input,
+tests/{run_id}/ (rendered files and manifest.json), is written here once and never changed.
+Read with result_ready(), read_result() / read_check_result() / read_run_result(), read_blob();
+remove with cleanup().
 """
 
+import hashlib
 import logging
 import shutil
 from collections.abc import AsyncIterator
@@ -37,6 +44,12 @@ from contracts import (
     JobAccepted,
     LocatorCheckResult,
     LocatorToCheck,
+    LoginCheck,
+    LoginCheckRequest,
+    RunJobState,
+    RunManifest,
+    RunResult,
+    RunTestsRequest,
     SseEvent,
     VerifyLocatorsRequest,
     is_id,
@@ -53,6 +66,7 @@ log = logging.getLogger("app.runner_client")
 transport: httpx.AsyncBaseTransport | None = None
 
 REQUEST_TIMEOUT_S = 10.0
+LOGIN_CHECK_TIMEOUT_S = 60.0  # the question waits behind whatever the Runner is doing
 DONE_MARKER = "DONE"
 RESULT_FILE = "result.json"
 
@@ -74,9 +88,9 @@ def _client(timeout: httpx.Timeout | float = REQUEST_TIMEOUT_S) -> httpx.AsyncCl
     return httpx.AsyncClient(base_url=get_config().runner.url, transport=transport, timeout=timeout)
 
 
-async def _post(path: str, body: dict) -> httpx.Response:
+async def _post(path: str, body: dict, timeout: float = REQUEST_TIMEOUT_S) -> httpx.Response:
     try:
-        async with _client() as client:
+        async with _client(timeout) as client:
             response = await client.post(path, json=body)
     except httpx.TransportError as exc:
         raise RunnerUnavailableError(f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__) from exc
@@ -186,6 +200,69 @@ async def verify_current(session_id: str, job_id: str, locators: list[LocatorToC
     return _accepted("/verify_locators", response)
 
 
+async def has_login(session_id: str, origins: list[str]) -> bool:
+    """Whether the Session's inspection context holds a cookie or local storage for these origins
+    (Story 7.2)."""
+    request = LoginCheckRequest(session_id=session_id, origins=origins)
+    response = await _post("/has_login", request.model_dump(mode="json"), LOGIN_CHECK_TIMEOUT_S)
+    try:
+        return LoginCheck.model_validate(response.json()).available
+    except (ValueError, ValidationError) as exc:
+        raise RunnerError("Runner answered /has_login with an invalid body") from exc
+
+
+def _write_job_files(run_id: str, files: dict[str, bytes]) -> None:
+    """tests/{run_id}/, each file created once (`x` mode: an existing one is never overwritten)."""
+    root = get_config().runner.exchange_dir / "tests" / run_id
+    root.mkdir(parents=True)
+    for path, data in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as f:
+            f.write(data)
+
+
+async def run_tests(manifest: RunManifest, files: dict[str, str]) -> JobAccepted:
+    """Write the run's files and manifest and queue it. Gated (execution.run); `files` must be the
+    rendered files whose hashes the manifest holds."""
+    if not is_id(manifest.run_id, "run"):
+        raise ValueError(f"not a run id: {manifest.run_id!r}")
+    gates.require("execution.run", manifest.session_id, manifest.code_id, manifest.version)
+    payload = manifest.model_dump_json(indent=2).encode("utf-8")
+    contents = {path: text.encode("utf-8") for path, text in files.items()}
+    if {path: hashlib.sha256(data).hexdigest() for path, data in contents.items()} != manifest.files:
+        raise ValueError("the manifest does not describe these files")
+    request = RunTestsRequest(
+        job_id=manifest.run_id,
+        session_id=manifest.session_id,
+        code_id=manifest.code_id,
+        version=manifest.version,
+        content_sha256=manifest.content_sha256,
+        manifest_sha256=hashlib.sha256(payload).hexdigest(),
+        test_timeout_ms=manifest.test_timeout_ms,
+        run_timeout_ms=manifest.run_timeout_ms,
+        reuse_login=manifest.reuse_login,
+    )
+    try:
+        _write_job_files(manifest.run_id, {**contents, "manifest.json": payload})
+    except OSError as exc:
+        raise RunnerError(f"the exchange volume could not be written ({type(exc).__name__})") from exc
+    response = await _post("/run_tests", request.model_dump(mode="json"))
+    return _accepted("/run_tests", response)
+
+
+async def run_active(run_id: str) -> bool | None:
+    """Whether the Runner still has the run; None when it can't be asked or gives no usable answer."""
+    try:
+        async with _client(timeout=3.0) as client:
+            response = await client.get(f"/runs/{run_id}")
+        if response.status_code != 200:
+            return None
+        return RunJobState.model_validate(response.json()).active
+    except (httpx.TransportError, ValueError, ValidationError):
+        return None
+
+
 async def close(session_id: str) -> None:
     await _post("/close", {"session_id": session_id})
 
@@ -251,6 +328,11 @@ def read_result(job_id: str) -> InspectionResult:
 def read_check_result(job_id: str) -> LocatorCheckResult:
     """result.json of a locator check; raises like read_result()."""
     return LocatorCheckResult.model_validate_json((_job_dir(job_id) / RESULT_FILE).read_bytes())
+
+
+def read_run_result(job_id: str) -> RunResult:
+    """result.json of a test run; raises like read_result()."""
+    return RunResult.model_validate_json((_job_dir(job_id) / RESULT_FILE).read_bytes())
 
 
 def read_blob(job_id: str, relative: str) -> bytes | None:

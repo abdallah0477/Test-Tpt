@@ -88,12 +88,12 @@ development_status:
   6-8-generate-and-verify-code-across-several-pages: done
   epic-6-retrospective: optional
 
-  epic-7: backlog
-  7-1-approve-execution-and-run-the-code-in-the-runner-g3: backlog
-  7-2-reuse-the-manual-login-for-a-run: backlog
-  7-3-give-feedback-and-get-a-proposed-revision: backlog
-  7-4-approve-a-rerun-g4: backlog
-  7-5-run-and-results-panel-in-the-ui: backlog
+  epic-7: done
+  7-1-approve-execution-and-run-the-code-in-the-runner-g3: done
+  7-2-reuse-the-manual-login-for-a-run: done
+  7-3-give-feedback-and-get-a-proposed-revision: done
+  7-4-approve-a-rerun-g4: done
+  7-5-run-and-results-panel-in-the-ui: done
   epic-7-retrospective: optional
 
   epic-8: backlog

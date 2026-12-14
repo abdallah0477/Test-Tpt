@@ -119,6 +119,21 @@ class PlanDraft(Model):
     cases: list[DraftCase] = Field(min_length=1, max_length=MAX_CASES)
 
 
+class RevisionDraft(Model):
+    """A proposed revision of one case (Story 7.3). The judgement comes first so it is made before the draft."""
+
+    application_fault: bool = Field(description="True when the application, not the test, is wrong")
+    fault_reason: str | None = Field(description="One sentence saying why the application is wrong, else null")
+    cases: list[DraftCase] = Field(min_length=1, max_length=1)
+
+
+class ReviseRequest(Model):
+    """Body of POST /plans/{tp_id}/revise: the run and test whose feedback the revision answers."""
+
+    run_id: str
+    tc_id: str
+
+
 # ---------------------------------------------------------------- edit request schema (Story 5.2)
 #
 # Backend-only: never stored as such and never part of contracts/. `basis` accepts the full

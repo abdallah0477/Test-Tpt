@@ -24,6 +24,7 @@ COPY contracts/ /opt/contracts/
 RUN python3 -m venv /opt/venv \
  && pip install --no-cache-dir \
       playwright==1.65.2 \
+      pytest==9.2.0 \
       pytest-playwright==0.10.0 \
       fastapi==0.165.0 \
       pydantic==2.14.4 \

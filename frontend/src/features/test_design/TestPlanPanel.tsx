@@ -3,18 +3,27 @@
 // reference, and UsagePanel as-is (mounted elsewhere in the side area; it already covers
 // test_design model calls). Editing, clarifying and approving only ever act on the latest version.
 // With a page list the panel shows the plan of exactly those pages (Story 6.7).
-// The Code panel (Story 6.6) is rendered directly below, for the plan shown here.
+// The Code panel (Story 6.6) is rendered directly below, for the plan shown here, and the Run panel
+// (Story 7.5) below that.
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { apiGet } from '../../api/client'
 import { inspectionKeys } from '../../api/inspection'
 import { listPlans, startClarify, startPlan } from '../../api/testDesign'
-import type { EditTestCase, Inspection, PlanClarificationTurn, Session, TestCase } from '../../api/types'
+import type {
+  EditTestCase,
+  Inspection,
+  PlanClarificationTurn,
+  Session,
+  TestCase,
+  TestPlanVersion,
+} from '../../api/types'
 import { AssistantProgress } from '../assistant/AssistantProgress'
 import { FindingLinks, useFindingLinks } from '../assistant/findingLinks'
 import { CodePanel } from '../codegen/CodePanel'
+import { findingName, findingType } from '../inspection/findingText'
 import { PlanClarificationPanel } from './PlanClarificationPanel'
-import { TestCaseCard } from './TestCaseCard'
+import { TestCaseCard, type ElementOption } from './TestCaseCard'
 import { useTestPlanJob } from './useTestPlanJob'
 import { useTestPlanEditing } from './useTestPlanEditing'
 
@@ -91,6 +100,19 @@ export function TestPlanPanel({
     data ? [{ inspectionId: data.inspection_id, page: planPages.indexOf(data.inspection_id) + 1, findings: data.findings ?? [] }] : [],
   )
 
+  // What the editor can target: every Finding of the plan's pages, numbered as in that page's table.
+  const elements: ElementOption[] = planPages.flatMap((id, page) => {
+    const other = others.find((o) => o.inspectionId === id)
+    const findings = id === links.inspectionId ? links.findings : (other?.findings ?? [])
+    const where = planPages.length > 1 ? `, page ${page + 1}` : ''
+    return findings.map((finding, i) => ({
+      ref: { inspection_id: id, finding_id: finding.finding_id },
+      label: `#${i + 1} ${findingName(finding)} (${findingType(finding)})${where}`,
+      startPage: page === 0,
+    }))
+  })
+  const panelRef = useRef<HTMLElement>(null)
+
   const generateJob = useTestPlanJob(async (data) => {
     setOpened({ pagesKey, tpId: data.result_id })
     setDraft(null)
@@ -122,6 +144,14 @@ export function TestPlanPanel({
     if (!editing.shown || !activeTpId) return
     setDraft({ tpId: activeTpId, cases: editing.shown.content.cases.map(draftOf) })
     editing.clearMessage()
+  }
+
+  /** "Edit" on a proposal, once accepted: the editor, on the version accepting saved. */
+  function editAccepted(accepted: TestPlanVersion) {
+    editing.setViewedVersion(null)
+    setDraft({ tpId: accepted.tp_id, cases: accepted.content.cases.map(draftOf) })
+    editing.clearMessage()
+    panelRef.current?.scrollIntoView?.({ block: 'start' })
   }
 
   function cancelEdit() {
@@ -178,7 +208,7 @@ export function TestPlanPanel({
             : undefined,
       }}
     >
-      <section className="test-plan-panel" aria-labelledby="test-plan-title">
+      <section className="test-plan-panel" aria-labelledby="test-plan-title" ref={panelRef}>
         <div className="test-plan-head">
           <h2 id="test-plan-title" className="section-title">
             Test plan
@@ -244,6 +274,7 @@ export function TestPlanPanel({
                   number={index + 1}
                   draft={editMode ? (draftCases?.find((d) => d.tc_id === tc.tc_id) ?? undefined) : undefined}
                   onChange={editMode ? (next) => patchCase(tc.tc_id, next) : undefined}
+                  elements={elements}
                 />
               ))}
             </ul>
@@ -303,7 +334,14 @@ export function TestPlanPanel({
         )}
       </section>
       {activeTpId !== null && editing.latest && (
-        <CodePanel key={activeTpId} tpId={activeTpId} plan={editing.latest} startClarify={clarifyForCode} />
+        <CodePanel
+          key={activeTpId}
+          tpId={activeTpId}
+          plan={editing.latest}
+          startClarify={clarifyForCode}
+          planEditing={editMode}
+          onEditPlan={editAccepted}
+        />
       )}
     </FindingLinks.Provider>
   )

@@ -8,6 +8,9 @@
     POST /allow_origins     AllowOriginsRequest -> {"session_id", "applied"}
     POST /verify_locators   VerifyLocatorsRequest -> JobAccepted (202); counts locators (Story 6.4),
                             on the newest tab without navigating when current_page is set (Story 6.8)
+    POST /has_login         LoginCheckRequest -> LoginCheck: is there a manual login to reuse (Story 7.2)
+    POST /run_tests         RunTestsRequest -> JobAccepted (202); runs tests/{job_id}/ (Story 7.1)
+    GET  /runs/{job_id}     -> RunJobState: whether that run is still queued or running
     POST /close             CloseRequest -> {"session_id", "closed"}
     GET  /events?job_id=    SSE stream of contracts SseEvent envelopes
 
@@ -23,6 +26,10 @@ from contracts import (
     CloseRequest,
     InspectRequest,
     JobAccepted,
+    LoginCheck,
+    LoginCheckRequest,
+    RunJobState,
+    RunTestsRequest,
     VerifyLocatorsRequest,
 )
 from fastapi import FastAPI, HTTPException
@@ -59,7 +66,7 @@ def health() -> dict:
     return {"status": "ok", "headless": app.state.settings.headless, "sessions": len(app.state.worker.session_ids())}
 
 
-def _accept(kind: str, request: InspectRequest | VerifyLocatorsRequest) -> JobAccepted:
+def _accept(kind: str, request: InspectRequest | VerifyLocatorsRequest | RunTestsRequest) -> JobAccepted:
     worker: Worker = app.state.worker
     try:
         out_dir = exchange.job_dir(app.state.settings.exchange_dir, request.job_id)
@@ -102,6 +109,22 @@ def allow_origins(request: AllowOriginsRequest) -> dict:
 @app.post("/verify_locators", status_code=202)
 def verify_locators(request: VerifyLocatorsRequest) -> JobAccepted:
     return _accept("verify", request)
+
+
+@app.post("/has_login")
+def has_login(request: LoginCheckRequest) -> LoginCheck:
+    available = app.state.worker.submit_has_login(request).result(timeout=CLOSE_WAIT_S)  # waits behind queued jobs
+    return LoginCheck(session_id=request.session_id, available=available)
+
+
+@app.post("/run_tests", status_code=202)
+def run_tests(request: RunTestsRequest) -> JobAccepted:
+    return _accept("run", request)
+
+
+@app.get("/runs/{job_id}")
+def run_state(job_id: str) -> RunJobState:
+    return RunJobState(job_id=job_id, active=app.state.worker.is_known(job_id))
 
 
 @app.post("/close")

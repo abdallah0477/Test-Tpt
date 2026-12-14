@@ -12,10 +12,12 @@ route handlers only while the thread is inside a Playwright call, so an idle wor
 waiting inside one (`_pump`); without that a clicked link would hang until the next job.
 """
 
+import functools
 import logging
 import queue
 import shutil
 import threading
+import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,29 +37,42 @@ from contracts import (
     JobProgressEvent,
     JobQueuedEvent,
     LocatorCheckResult,
+    LoginCheckRequest,
     ProgressData,
     QueuedData,
+    RunResult,
+    RunTestsRequest,
     VerifyLocatorsRequest,
     utc_now,
 )
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from app import exchange
+from app import exchange, run_tests
 from app.config import Settings
 from app.events import EventBus
-from app.inspect_page import Emit, JobDeadline, SessionState, inspect, inspect_current, origin_of
+from app.inspect_page import (
+    DEFAULT_TIMEOUT_MS,
+    Emit,
+    JobDeadline,
+    SessionState,
+    context_options,
+    inspect,
+    inspect_current,
+    is_page_navigation,
+    origin_of,
+)
 from app.verify_page import verify_page
 
 log = logging.getLogger("runner")
 
 IDLE_PUMP_MS = 50  # how long one idle wait lasts; a queued job starts at most this much later
-UNQUEUED = ("close", "allow")  # jobs without a job_id: not counted as waiting
+UNQUEUED = ("close", "allow", "login")  # jobs without a job_id: not counted as waiting
 
 
 @dataclass
 class Job:
-    kind: str  # "inspect", "reinspect", "current", "verify", "allow" or "close"
+    kind: str  # "inspect", "reinspect", "current", "verify", "run", "allow", "login" or "close"
     request: Any
     future: Future = field(default_factory=Future)
 
@@ -94,8 +109,11 @@ class Worker:
         with self._lock:
             return job_id in self._waiting
 
-    def submit_inspect(self, kind: str, request: InspectRequest | VerifyLocatorsRequest) -> tuple[int, Future]:
-        """Queue an inspection or a locator check ("verify"); returns (jobs ahead, a future resolved when done)."""
+    def submit_inspect(
+        self, kind: str, request: InspectRequest | VerifyLocatorsRequest | RunTestsRequest
+    ) -> tuple[int, Future]:
+        """Queue an inspection, a locator check ("verify") or a test run ("run"); returns (jobs ahead,
+        a future resolved when done)."""
         with self._lock:
             position = len(self._waiting)
             self._waiting.append(request.job_id)
@@ -111,6 +129,11 @@ class Worker:
 
     def submit_allow(self, request: AllowOriginsRequest) -> Future:
         job = Job("allow", request)
+        self._queue.put(job)
+        return job.future
+
+    def submit_has_login(self, request: LoginCheckRequest) -> Future:
+        job = Job("login", request)
         self._queue.put(job)
         return job.future
 
@@ -140,8 +163,13 @@ class Worker:
                         job.future.set_result(self._close(job.request))
                     elif job.kind == "allow":
                         job.future.set_result(self._allow(job.request))
+                    elif job.kind == "login":
+                        job.future.set_result(self._has_login(job.request))
                     elif job.kind == "verify":
                         self._verify_job(job)
+                        job.future.set_result(True)
+                    elif job.kind == "run":
+                        self._run_job(job)
                         job.future.set_result(True)
                     else:
                         self._inspect_job(job)
@@ -215,13 +243,7 @@ class Worker:
             return existing, True
 
         state = SessionState(allowed=allowed)
-        context = browser.new_context(
-            viewport={"width": self.settings.viewport_width, "height": self.settings.viewport_height},
-            device_scale_factor=1,
-            locale="en-US",
-            timezone_id="UTC",
-            service_workers="block",  # a service worker could bypass the route allowlist
-        )
+        context = browser.new_context(**context_options(self.settings.viewport_width, self.settings.viewport_height))
 
         def guard(route: Any, request: Any) -> None:
             origin = origin_of(request.url)
@@ -229,7 +251,7 @@ class Worker:
                 route.continue_()
             else:
                 state.blocked.append(origin)
-                if _is_page_navigation(request):
+                if is_page_navigation(request):
                     state.blocked_pages[origin] = None
                 route.abort("blockedbyclient")
 
@@ -243,7 +265,7 @@ class Worker:
         context.route("**/*", guard)
         context.route_web_socket("**/*", guard_socket)
         context.on("dialog", self._on_dialog)
-        context.set_default_timeout(15000)
+        context.set_default_timeout(DEFAULT_TIMEOUT_MS)
         session = SessionContext(context, state)
         self._contexts[session_id] = session
         return session, False
@@ -264,6 +286,21 @@ class Worker:
         for origin in session.state.allowed:
             session.state.blocked_pages.pop(origin, None)
         return True
+
+    def _storage_state(self, session_id: str) -> dict | None:
+        """Cookies and local storage of the session's inspection context, which is only read; None
+        without one. Login data: hold it in memory only, never log or store it."""
+        session = self._contexts.get(session_id)
+        if session is None or not self._browser.is_connected():
+            return None
+        try:
+            return session.context.storage_state()
+        except PlaywrightError:
+            return None  # the browser was closed by hand
+
+    def _has_login(self, request: LoginCheckRequest) -> bool:
+        state = self._storage_state(request.session_id)
+        return run_tests.login_for(state, request.origins, request.origins) is not None
 
     def _current_page(self, request: InspectRequest, out_dir: Path, emit: Emit) -> InspectionResult:
         """Inspect the newest open tab of the Session's browser; nothing is created or loaded."""
@@ -420,6 +457,49 @@ class Worker:
             current_page=request.current_page,
         )
 
+    def _run_job(self, job: Job) -> None:
+        """Test subprocesses use their own browsers: the Session contexts and their logins stay."""
+        request: RunTestsRequest = job.request
+        job_id = request.job_id
+        out_dir = self._fresh_out_dir(job_id)
+        crash: Exception | None = None
+
+        def progress(message: str, done: int, total: int) -> None:
+            data = ProgressData(message=message, done=done, total=total)
+            self.bus.publish(JobProgressEvent(job_id=job_id, step="test", data=data))
+
+        def wait() -> None:
+            if not self._pump():  # keeps the inspection browser usable by hand meanwhile
+                time.sleep(IDLE_PUMP_MS / 1000)
+
+        log.info("job started", extra={"job_id": job_id, "session_id": request.session_id})
+        try:
+            read_login = functools.partial(self._storage_state, request.session_id)
+            result = run_tests.run(request, self.settings, out_dir, progress, wait, read_login)
+        except Exception as error:
+            log.exception("test run crashed", extra={"job_id": job_id})
+            crash = error
+            # Still write a result and DONE so the backend never waits for nothing.
+            result = RunResult(
+                run_id=job_id,
+                code_id=request.code_id,
+                version=request.version,
+                content_sha256=request.content_sha256,
+                status="failed",
+                reason=f"The Runner failed while running the tests ({type(error).__name__}).",
+                browser_ms=0,
+                started_at=utc_now(),
+            )
+
+        exchange.write_json(out_dir / "result.json", result)
+        exchange.write_done(out_dir)
+        if crash is not None:
+            body = ErrorBody(code="runner_error", message=f"{type(crash).__name__}: {crash}"[:500])
+            self.bus.publish(JobFailedEvent(job_id=job_id, step="done", data=FailedData(error=body)))
+            return
+        log.info("job done", extra={"job_id": job_id, "status": result.status})
+        self.bus.publish(JobDoneEvent(job_id=job_id, step="done", data=DoneData(result_kind="run", result_id=job_id)))
+
     def _fresh_out_dir(self, job_id: str) -> Path:
         out_dir = exchange.job_dir(self.settings.exchange_dir, job_id)
         if out_dir.exists():
@@ -432,16 +512,6 @@ class Worker:
             self.bus.publish(JobProgressEvent(job_id=job_id, step=step, data=ProgressData(message=message)))
 
         return emit
-
-
-def _is_page_navigation(request: Any) -> bool:
-    """A tab navigating, as opposed to a subresource or a frame inside a page."""
-    if not request.is_navigation_request():
-        return False
-    try:
-        return request.frame.parent_frame is None
-    except PlaywrightError:
-        return True  # a new tab's first navigation has no frame yet
 
 
 def _quietly(fn: Any) -> None:

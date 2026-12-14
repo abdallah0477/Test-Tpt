@@ -3,6 +3,7 @@
     unrenderable(plan)       every {tc_id, path} of a check that can't become code
     slug(text) / identifier(text, fallback=..., taken=...)   safe Python names from page/plan text
     render_code(content)     TestCodeContent -> {path: text}, byte-identical for identical content
+    case_lines(content)      test_name -> {line of the test file: that step or check in plain words}
 
 Page and plan text reach code only through `contracts.py_literal` (docstrings and expect
 messages included, never in `#` comments). Identifiers are built here, never copied from text.
@@ -194,22 +195,77 @@ def _used_pages(case: CodeCase, content: TestCodeContent) -> list[PageObject]:
     return [po for i, po in enumerate(pages) if (i == 0 and opens) or any(m.name in used for m in po.members)]
 
 
-def _render_case(case: CodeCase, content: TestCodeContent) -> list[str]:
+def _quoted(value: str | None) -> str:
+    return f"\u201c{value or ''}\u201d"
+
+
+def _words(name: str) -> str:
+    return name.replace("_", " ").strip()
+
+
+def _check_sentence(check: CodeCheck) -> str:
+    """The check in plain words; mirrors frontend features/test_design/checkSentence.ts."""
+    kind, value = check.check, check.value
+    if check.member is None and kind in _UNTARGETED_NEED_VALUE:
+        state = "is visible on the page" if kind is CheckKind.visible else "is not visible on the page"
+        return f"the text {_quoted(value)} {state}"
+    target = "the page" if check.member is None else _words(check.member)
+    sentences = {
+        CheckKind.visible: f"{target} is visible",
+        CheckKind.hidden: f"{target} is hidden",
+        CheckKind.enabled: f"{target} is enabled",
+        CheckKind.disabled: f"{target} is disabled",
+        CheckKind.checked: f"{target} is checked",
+        CheckKind.unchecked: f"{target} is not checked",
+        CheckKind.text_contains: f"{target} contains the text {_quoted(value)}",
+        CheckKind.value_equals: f"{target} has the value {_quoted(value)}",
+        CheckKind.attribute_equals: f"{target} has {check.attribute}={_quoted(value)}",
+        CheckKind.url_contains: f"the page URL contains {_quoted(value)}",
+    }
+    note = (check.description or "").strip()
+    return sentences[kind] + (f" ({note})" if note else "")
+
+
+def _step_sentence(step: CodeStep) -> str:
+    if step.action is StepAction.goto:
+        return f"open {step.value}"
+    target = _words(step.member or "")
+    if step.action is StepAction.fill:
+        return f"fill {target} with {_quoted(step.value)}"
+    if step.action is StepAction.select:
+        return f"select {_quoted(step.value)} in {target}"
+    if step.action is StepAction.press:
+        return f"press {_quoted(step.value)} on {target}"
+    return f"{step.action.value} {target}"
+
+
+def _case_body(case: CodeCase, content: TestCodeContent) -> list[tuple[str, str | None]]:
+    """(code line, what it does in plain words) for every statement of one test."""
     var = _page_vars(content)
     owner = {m.name: var[po.module] for po in content.page_objects for m in po.members}
-    body = [_docstring(case)]
-    body += [f"{var[po.module]} = {po.class_name}(page)" for po in _used_pages(case, content)]
-    steps = list(case.steps)
+    body: list[tuple[str, str | None]] = [(_docstring(case), None)]
+    body += [(f"{var[po.module]} = {po.class_name}(page)", None) for po in _used_pages(case, content)]
+    steps = list(enumerate(case.steps, start=1))
+
+    def step(number: int, item: CodeStep) -> tuple[str, str]:
+        return _step(item, owner), f"step {number}: {_step_sentence(item)}"
+
     # Preconditions describe the page the test starts on: check them after it is loaded,
     # i.e. after open(), or after step 1 when step 1 is itself a goto.
-    if steps[0].action is StepAction.goto:
-        body.append(_step(steps.pop(0), owner))
+    if case.steps[0].action is StepAction.goto:
+        body.append(step(*steps.pop(0)))
     else:
-        body.append(f"{var[content.page_objects[0].module]}.open()")
-    body += [_check(c, owner, "precondition: ") for c in case.preconditions]
-    body += [_step(s, owner) for s in steps]
-    body += [_check(c, owner) for c in case.expected]
-    return [f"def {case.test_name}(page: Page) -> None:", *(f"    {line}" for line in body)]
+        first = content.page_objects[0]
+        body.append((f"{var[first.module]}.open()", f"open the start page {first.url}"))
+    body += [(_check(c, owner, "precondition: "), f"precondition: {_check_sentence(c)}") for c in case.preconditions]
+    body += [step(*s) for s in steps]
+    body += [(_check(c, owner), f"expected result {n}: {_check_sentence(c)}") for n, c in enumerate(case.expected, 1)]
+    return body
+
+
+def _render_case(case: CodeCase, content: TestCodeContent) -> list[str]:
+    lines = [f"    {line}" for line, _ in _case_body(case, content)]
+    return [f"def {case.test_name}(page: Page) -> None:", *lines]
 
 
 def _uses_re(content: TestCodeContent) -> bool:
@@ -246,3 +302,14 @@ def render_code(content: TestCodeContent) -> dict[str, str]:
     files = {f"pages/{po.module}.py": _render_page(po, header) for po in content.page_objects}
     files[f"tests/test_{content.page_objects[0].module}.py"] = "\n".join(lines) + "\n"
     return files
+
+
+def case_lines(content: TestCodeContent) -> dict[str, dict[int, str]]:
+    """test_name -> {line number in the rendered test file: the step or check on that line}."""
+    text = render_code(content)[f"tests/test_{content.page_objects[0].module}.py"].split("\n")
+    result = {}
+    for case in content.cases:
+        first = text.index(f"def {case.test_name}(page: Page) -> None:") + 2  # 1-based, after the def
+        body = _case_body(case, content)
+        result[case.test_name] = {first + i: sentence for i, (_, sentence) in enumerate(body) if sentence}
+    return result

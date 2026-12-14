@@ -25,9 +25,11 @@ from contracts import Inspection, TestCodeContent, ValidationProblem, Validation
 
 from app.utils import store
 from app.utils.code_render import render_code
+from app.utils.validation import latest_record, validation_path
 
 RUFF_TIMEOUT_S = 30
 ALLOWED_IMPORTS = frozenset({"re", "pytest", "playwright.sync_api"})
+__all__ = ["latest_record", "member_line", "run_checks", "validate", "validation_path"]
 FORBIDDEN_NAMES = frozenset(
     {
         "os",
@@ -44,10 +46,6 @@ FORBIDDEN_NAMES = frozenset(
         "locals",
     }
 )
-
-
-def validation_path(code_id: str) -> str:
-    return f"artifacts/test_code/{code_id}/validation.jsonl"
 
 
 def _problem(file: str | None, line: int | None, rule: str, message: str, member: str | None = None):
@@ -254,12 +252,3 @@ def validate(code_id: str, envelope: VersionEnvelope, *inspections: Inspection) 
     )
     store.append_jsonl(validation_path(code_id), record.model_dump(mode="json"))
     return record
-
-
-def latest_record(code_id: str, version: int, kind: str = "static") -> ValidationRecord | None:
-    """The last appended record of `kind` for `version`, or None."""
-    found = None
-    for line in store.read_jsonl(validation_path(code_id)):
-        if line.get("version") == version and line.get("kind") == kind:
-            found = line
-    return None if found is None else ValidationRecord.model_validate(found)

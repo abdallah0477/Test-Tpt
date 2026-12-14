@@ -52,7 +52,7 @@ def test_record_rejects_wrong_target():
         gates.record("G0", "ses_1", origin="not a url")
 
 
-@pytest.mark.parametrize("action", ["execution.run", "execution.rerun", "maintenance.apply"])
+@pytest.mark.parametrize("action", ["maintenance.apply"])
 def test_phase2_actions_fail_closed(action):
     with pytest.raises(gates.GateNotImplementedError):
         gates.require(action, "ses_1")

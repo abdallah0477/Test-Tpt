@@ -9,7 +9,7 @@ port 8100, reachable only on the internal compose network. Uses the shared
 
 | File | What it does |
 | --- | --- |
-| `app/api.py` | FastAPI: `GET /health`, `POST /inspect`, `POST /reinspect`, `POST /inspect_current`, `GET /blocked`, `POST /allow_origins`, `POST /verify_locators`, `POST /close`, `GET /events` |
+| `app/api.py` | FastAPI: `GET /health`, `POST /inspect`, `POST /reinspect`, `POST /inspect_current`, `GET /blocked`, `POST /allow_origins`, `POST /verify_locators`, `POST /has_login`, `POST /run_tests`, `GET /runs/{job_id}`, `POST /close`, `GET /events` |
 | `app/worker.py` | One worker thread, FIFO queue, one job at a time; owns the browser and one context per session; origin allowlist; keeps the browser usable by hand while idle |
 | `app/inspect_page.py` | One inspection: load, extract, locators, screenshot, crops; failure states |
 | `app/verify_page.py` | One locator check: load the page, count each locator; nothing is clicked or typed |
@@ -39,11 +39,52 @@ port 8100, reachable only on the internal compose network. Uses the shared
   (Story 6.8) nothing is loaded or reloaded: the locators are counted on the newest open tab, and
   `final_url` is its address (the backend checks it before recording). An empty or error tab, an
   unapproved origin, or no open page gives `unreachable` with no counts.
+- `POST /run_tests` takes a `contracts.RunTestsRequest` (`run_` job id) and runs `tests/{job_id}/`
+  (Story 7.1, see "Test runs"). `GET /runs/{job_id}` answers `{"job_id", "active"}`: whether that run
+  is still queued or running.
+- `POST /has_login` takes a `contracts.LoginCheckRequest` and answers `{"session_id", "available"}`: whether
+  the session's context holds a cookie or local storage for one of the origins (Story 7.2). It is queued
+  behind running jobs. Nothing of the login is returned.
 - `POST /close` takes `contracts.CloseRequest` and returns `{"session_id", "closed"}`.
 - `GET /events?job_id=...` streams `contracts.SseEvent` envelopes
   (`job_queued`, `job_progress` with steps `load`, `extract`, `locators`,
   `screenshot`, then `job_done` or `job_failed`). Recent events are replayed to a
   client that connects late. Without `job_id`, all jobs are streamed.
+
+## Test runs
+
+The backend writes `{EXCHANGE_DIR}/tests/{run_id}/` (the rendered `pages/` and `tests/` files and
+`manifest.json`, a `contracts.RunManifest`) and never changes it. The request names the manifest's
+hash. `app/run_tests.py` reads the files once, checks them against the manifest, and writes them to
+a private folder under `/tmp` with `app/job_conftest.py` as `conftest.py`. Any mismatch runs nothing:
+the result has a `reason` and no cases.
+
+- One `python -m pytest` subprocess per test, headed unless `RUNNER_HEADLESS`, with a minimal
+  environment. A hung or crashed test costs only itself.
+- The conftest gives each test a fresh context with the inspection settings, aborts requests to
+  unapproved origins, and fails a test whose page lands on one (a redirect passes the route handler).
+- Per-test limit: `test_timeout_ms`, counted from the start of the test body. Starting the browser
+  has 60 s before it and saving the evidence 30 s after it. The whole run: `run_timeout_ms`.
+- The Session's inspection browser is separate and keeps being served while tests run, so a manual
+  login survives. Test contexts never see its cookies, unless the run reuses the login (below).
+- Result: `out/{run_id}/result.json` (`contracts.RunResult`), `cases/{tc_id}.png` (end of test) and
+  `cases/{tc_id}.zip` (Playwright trace), then `DONE`. A killed test has no screenshot or trace and
+  says so in `note`. Progress events have step `test` with `done` and `total`.
+- `/allow_origins` and `/close` are queued behind a run, like behind any job.
+
+### Reusing the manual login
+
+With `reuse_login` (in the request and the manifest), the worker reads the session context's
+`storage_state()` once at the start of the run and keeps the cookies and local storage of
+`allowed_origins`. Each test subprocess reads the same copy from an inherited pipe (`pass_fds`, so
+this needs Linux; `spec.json` holds only the descriptor number) and passes it to `new_context()`.
+
+- Nothing is written: no file, environment variable, argument or log holds it.
+- No trace is recorded and the pytest output is discarded, so a killed test has no `stack`.
+- Failure messages and stacks have stored values of 8 characters or more replaced by `[hidden]`.
+  Screenshots show whatever the signed-in page shows.
+- Session storage and IndexedDB are not copied.
+- With nothing stored for the manifest's `login_origins` (the code's origins), nothing runs.
 
 ## Hand use between jobs
 
@@ -60,6 +101,8 @@ between jobs (`alert`, `confirm`) is left for the tester; a job that starts whil
 {EXCHANGE_DIR}/out/{job_id}/result.json             contracts.InspectionResult
 {EXCHANGE_DIR}/out/{job_id}/DONE                    empty, written last
 ```
+
+A test run's folders are described under "Test runs".
 
 `result.json` and `DONE` are written for **every** job, also when it fails
 (a crash gives status `unreachable` with a "Runner failed" reason).

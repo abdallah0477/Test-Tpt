@@ -11,7 +11,7 @@ from contracts import BlockedOrigins, Inspection, SseEvent, is_id
 from fastapi import APIRouter, Query, Response
 from fastapi.responses import JSONResponse
 
-from app.utils import gates, runner_client, store
+from app.utils import gates, run_state, runner_client, store
 from app.utils.errors import ApiError
 from app.utils.events import event_response
 from app.v1.inspection import jobs
@@ -76,6 +76,7 @@ async def start_inspection(body: StartInspectionRequest) -> InspectionStarted:
     """Validate the URL, record G0 for its origin and send the job to the Runner."""
     url = _valid_url(body.url)
     _require_session(body.session_id)
+    run_state.require_idle()
     return await jobs.start_new(body.session_id, url)
 
 
@@ -92,6 +93,7 @@ def current_inspection(session_id: str = Query()) -> Inspection:
 async def reinspect(body: ReinspectRequest) -> InspectionStarted:
     """Inspect again in the Session's long-lived context, e.g. after a manual login (Story 1.11)."""
     _require_session(body.session_id)
+    run_state.require_idle()
     last = _latest(body.session_id)
     if last is None:
         raise ApiError(409, "no_inspection", "start an inspection before re-inspecting")
@@ -105,6 +107,7 @@ async def inspect_current(body: InspectCurrentRequest) -> InspectionStarted:
     A page of an unapproved origin stores nothing: the job fails with `origin_not_approved`.
     """
     _require_session(body.session_id)
+    run_state.require_idle()
     if _latest(body.session_id) is None:
         raise ApiError(409, "no_inspection", "inspect a URL first to open the browser")
     return await jobs.start_current(body.session_id)
@@ -200,4 +203,5 @@ def crop(inspection_id: str, finding_id: str) -> Response:
 async def retry(inspection_id: str) -> InspectionStarted:
     """A new Inspection of the same URL in the same Session (Story 1.10); the old one is unchanged."""
     previous = _get(inspection_id)
+    run_state.require_idle()
     return await jobs.start(previous.session_id, previous.requested_url)

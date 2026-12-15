@@ -47,6 +47,8 @@
   --radius-ctl: 6px;
   --gutter: clamp(1rem, 3vw, 2rem);
 
+  accent-color: var(--primary);
+  scrollbar-color: var(--border-strong) transparent;
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.5;
@@ -115,6 +117,17 @@ h4 {
 
 a {
   color: var(--primary);
+  text-underline-offset: 3px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--signal) 45%, transparent);
+  color: inherit;
+}
+
+input,
+textarea {
+  caret-color: var(--primary);
 }
 
 :focus-visible {
@@ -195,11 +208,15 @@ pre {
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
-  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, transform 0.08s;
 }
 
 .btn:hover:not(:disabled) {
   border-color: var(--text);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .btn:disabled {
@@ -393,7 +410,7 @@ pre {
 }
 
 .url-bar input::placeholder {
-  color: #7d8aa5;
+  color: #8f9bb5;
 }
 
 .url-bar input:focus-visible {
@@ -465,9 +482,19 @@ pre {
 }
 
 .health-error {
+  min-width: 0;
+  max-width: 28rem;
   font-size: 0.78rem;
   color: var(--ink-muted);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 520px) {
+  .health-error {
+    max-width: 100%;
+  }
 }
 
 /* ---------------------------------------------------------------- welcome (empty state) */
@@ -531,7 +558,7 @@ pre {
 
 .welcome-title {
   margin: 0;
-  font-size: clamp(3rem, 9vw, 6.5rem);
+  font-size: clamp(3rem, 9vw, 6rem);
   font-weight: 800;
   font-variation-settings: 'wdth' 125;
   line-height: 0.95;
@@ -652,12 +679,16 @@ pre {
   text-decoration: underline;
 }
 
+/* Sized to the Runner's 1400x1000 Xvfb screen (runner/entrypoint.sh) so noVNC fills it without letterboxing. */
 .browser-frame {
+  display: block;
   width: 100%;
-  height: 420px;
+  max-width: calc(75vh * 1.4);
+  aspect-ratio: 7 / 5;
+  height: auto;
+  margin: 0.6rem auto 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-ctl);
-  margin-top: 0.6rem;
   background: #000;
 }
 
@@ -765,8 +796,7 @@ pre {
 
 .banner {
   width: 100%;
-  border: 1px solid transparent;
-  border-left: 4px solid var(--info-text);
+  border: 1px solid color-mix(in srgb, var(--info-text) 30%, transparent);
   border-radius: var(--radius-ctl);
   padding: 0.75rem 1rem;
   background: var(--info-bg);
@@ -790,21 +820,21 @@ pre {
 .banner-complete {
   background: var(--ok-bg);
   color: var(--ok-text);
-  border-left-color: var(--ok-text);
+  border-color: color-mix(in srgb, var(--ok-text) 30%, transparent);
 }
 
 .banner-partial,
 .banner-login_required {
   background: var(--warn-bg);
   color: var(--warn-text);
-  border-left-color: var(--warn-text);
+  border-color: color-mix(in srgb, var(--warn-text) 30%, transparent);
 }
 
 .banner-unreachable,
 .banner-timeout {
   background: var(--bad-bg);
   color: var(--bad-text);
-  border-left-color: var(--bad-text);
+  border-color: color-mix(in srgb, var(--bad-text) 30%, transparent);
 }
 
 .banner-actions {
@@ -954,7 +984,7 @@ pre {
 }
 
 .marker:hover {
-  background: rgba(37, 70, 200, 0.08);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
 
 .marker-scoped {
@@ -1085,6 +1115,28 @@ pre {
   min-width: 9rem;
 }
 
+.row-type {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .findings-table .col-type {
+    display: none;
+  }
+
+  .row-type {
+    display: block;
+    margin-top: 0.15rem;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .findings-table th,
+  .findings-table td {
+    padding: 0.5rem 0.45rem;
+  }
+}
+
 .findings-table thead th {
   position: sticky;
   top: 0;
@@ -1100,7 +1152,6 @@ pre {
 
 .row-scoped {
   background: color-mix(in srgb, var(--scope-color) 12%, transparent);
-  box-shadow: inset 4px 0 0 var(--scope-color);
 }
 
 .findings-table tbody tr.row-scoped:hover {
@@ -1210,6 +1261,12 @@ pre {
   color: var(--muted);
 }
 
+.filter-field select:hover,
+.goal-form textarea:hover,
+.clarification-open textarea:hover {
+  border-color: var(--text);
+}
+
 .filter-field select {
   font: inherit;
   font-weight: 400;
@@ -1283,10 +1340,9 @@ pre {
   align-items: flex-start;
   gap: 0.6rem;
   padding: 0.5rem 0.6rem;
-  border: 1px solid var(--border);
-  border-left-width: 4px;
+  border: 1px solid color-mix(in srgb, var(--scope-color, var(--border)) 45%, var(--border));
   border-radius: var(--radius-ctl);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--scope-color, transparent) 6%, var(--surface));
 }
 
 .scope-item-body {
@@ -1376,7 +1432,7 @@ pre {
 
 .locator-best {
   border-color: var(--primary);
-  box-shadow: inset 3px 0 0 var(--primary);
+  background: color-mix(in srgb, var(--primary-soft) 60%, var(--surface));
 }
 
 .locator-best .locator-expr {
@@ -1466,7 +1522,7 @@ details summary {
 
 .history-item[aria-current='true'] {
   border-color: var(--primary);
-  box-shadow: inset 3px 0 0 var(--primary);
+  background: color-mix(in srgb, var(--primary-soft) 60%, var(--surface));
 }
 
 .history-url {
@@ -1528,7 +1584,7 @@ details summary {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  border-top: 3px solid var(--text);
+  border-color: var(--border-strong);
 }
 
 .assistant-panel-head {
@@ -1585,12 +1641,10 @@ details summary {
   color: var(--info-text);
 }
 
+/* Not a nested card: responses sit in the Assistant panel, separated by a rule. */
 .response-card {
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--primary);
-  border-radius: var(--radius-ctl);
-  padding: 0.8rem 1rem;
-  background: var(--surface-2);
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
 }
 
 .response-head {
@@ -1613,6 +1667,10 @@ details summary {
 .response-section ul {
   margin: 0;
   padding-left: 1.2rem;
+}
+
+.response-section li + li {
+  margin-top: 0.2rem;
 }
 
 .validation {
@@ -1643,8 +1701,13 @@ details summary {
   background: none;
   color: var(--primary);
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  text-underline-offset: 3px;
   cursor: pointer;
+}
+
+.finding-link:hover {
+  text-decoration-color: currentColor;
 }
 
 .finding-ref-plain {
@@ -1703,5 +1766,17 @@ details summary {
   * {
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn {
+    min-height: 2.75rem;
+  }
+
+  .scope-cell input,
+  .filter-checks input {
+    width: 1.35rem;
+    height: 1.35rem;
   }
 }

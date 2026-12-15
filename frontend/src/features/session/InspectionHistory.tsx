@@ -37,7 +37,9 @@ export function InspectionHistory({ sessionId, activeId, onOpen }: InspectionHis
                 <span className="history-url">{item.requested_url}</span>
                 <span className="history-meta">
                   <span className={`badge st-${item.status}`}>{item.status.replace('_', ' ')}</span>
-                  <span>{item.counts.total} elements</span>
+                  <span>
+                    {item.counts.total} {item.counts.total === 1 ? 'element' : 'elements'}
+                  </span>
                   <span>{new Date(item.captured_at).toLocaleTimeString()}</span>
                   {item.inspection_id === activeId && <span className="history-shown">Shown</span>}
                 </span>

@@ -33,7 +33,11 @@ export function HealthIndicator() {
     <p className="health-bar" role="status">
       <Item state="ok" text="Backend connected" />
       {modelStatus && <Item state={modelStatus.state} text={modelStatus.text} title={model?.error ?? undefined} />}
-      {model?.error && !model.reachable && <span className="health-error">{model.error}</span>}
+      {model?.error && !model.reachable && (
+        <span className="health-error" title={model.error}>
+          {model.error}
+        </span>
+      )}
     </p>
   )
 }

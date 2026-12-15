@@ -93,6 +93,10 @@ export function FindingsTable({ findings, activeId, onSelect, scopeColors, onTog
                   {findingName(finding)}
                 </button>
                 {!finding.bbox && <span className="muted"> (no marker: no position)</span>}
+                {/* Narrow screens hide the Type column and show the type here instead (CSS). */}
+                <span className="row-type">
+                  <TypeText text={findingType(finding)} />
+                </span>
               </td>
               <td className="col-type">
                 <TypeText text={findingType(finding)} />

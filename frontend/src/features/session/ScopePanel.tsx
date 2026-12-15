@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import type { Finding } from '../../api/types'
 import { findingName, findingType, rankLocators, VISIBILITY_LABEL } from '../inspection/findingText'
 import type { ScopeColorAssignment } from './scopeColors'
@@ -54,7 +55,11 @@ export function ScopePanel({ findings, scopeIds, colors, saving, onRemove, onCle
             const number = numberOf.get(id) ?? 0
             const best = rankLocators(finding.locators ?? [])[0]
             return (
-              <li key={id} className="scope-item" style={{ borderLeftColor: colors.get(id)?.color }}>
+              <li
+                key={id}
+                className="scope-item"
+                style={{ '--scope-color': colors.get(id)?.color } as CSSProperties}
+              >
                 <ScopeSwatch number={number} color={colors.get(id)} />
                 <div className="scope-item-body">
                   <button type="button" className="row-select" onClick={() => onShow(id)}>

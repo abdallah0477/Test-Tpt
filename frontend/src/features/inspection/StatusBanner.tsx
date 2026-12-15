@@ -26,7 +26,7 @@ function Body({ inspection }: { inspection: Inspection }) {
         <p>
           {counts.total === 0
             ? 'The page loaded, but no interactive elements were found.'
-            : `${counts.total} elements found (${counts.visible} detected, ${counts.hidden} hidden).`}
+            : `${counts.total} ${counts.total === 1 ? 'element' : 'elements'} found (${counts.visible} detected, ${counts.hidden} hidden).`}
         </p>
       )
     case 'partial':

@@ -145,13 +145,32 @@ def merge(current: TestCase, proposed: TestCase) -> tuple[TestCase, list[CaseCha
     return case, [*pre_changes, *step_changes, *exp_changes], violations
 
 
-def check_revision(current: TestCase, scope: LoopScope):
-    """The `check` hook for agent_loop.run: 5.1's rules, then the rules of a revision."""
+NO_CHANGE = (
+    "the revised case is identical to current_case, but the tester asked for a change: apply latest_request "
+    "(or set application_fault to true if it says the website is broken)"
+)
+
+
+def check_revision(current: TestCase, scope: LoopScope, plan_cases: list[TestCase] = ()):
+    """The `check` hook for agent_loop.run: 5.1's rules, then the rules of a revision.
+
+    A revision that changes nothing is sent back once: the tester asked for a change, unless the model
+    judged the application at fault (then the case is copied unchanged on purpose). A second unchanged
+    answer is kept: the case may already do what the comment asks, and the tester sees "changes nothing"."""
+    asked_once = False
 
     def check(output: RevisionDraft) -> list[tuple[str | None, int | None, str]]:
+        nonlocal asked_once
         problems = []
         for i, draft in enumerate(output.cases):
-            found = plan.case_problems(draft, scope) or merge(current, plan.to_case(draft, current.tc_id, scope))[2]
+            nav = plan.Navigation.of([draft], scope, plan_cases)
+            draft = plan.settle(draft, nav)
+            found = plan.case_problems(draft, scope) + plan.left_page_problems(draft, nav)
+            if not found:
+                _, changes, found = merge(current, plan.to_case(draft, current.tc_id, scope))
+                if not found and not changes and not output.application_fault and not asked_once:
+                    asked_once = True
+                    found = [NO_CHANGE]
             problems += [("cases", i, problem) for problem in found]
         return problems
 

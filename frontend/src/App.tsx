@@ -84,7 +84,12 @@ export default function App() {
             </h1>
             <HealthIndicator />
           </div>
-          <UrlBar busy={flow.busy} onStart={flow.start} serverError={flow.startError} />
+          <UrlBar
+            busy={flow.busy}
+            onStart={flow.start}
+            serverError={flow.startError}
+            onNewSession={flow.sessionId !== null ? flow.newSession : undefined}
+          />
         </div>
       </header>
 

@@ -6,6 +6,7 @@
 | RUNNER_HEADLESS   | false        | true for tests/CI; the container runs headed    |
 | JOB_TIMEOUT_MS    | 120000       | Hard limit for one whole job                    |
 | RUNNER_MAX_CROPS  | 300          | Crops taken per inspection (the rest get none)  |
+| RUNNER_SLOW_MO_MS | 0            | Pause after each test action (visible demo runs)|
 """
 
 import os
@@ -25,6 +26,7 @@ class Settings:
     headless: bool
     job_timeout_ms: int
     max_crops: int
+    slow_mo_ms: int = 0
     viewport_width: int = 1280
     viewport_height: int = 800
 
@@ -35,4 +37,5 @@ def load_settings() -> Settings:
         headless=_bool(os.environ.get("RUNNER_HEADLESS"), default=False),
         job_timeout_ms=int(os.environ.get("JOB_TIMEOUT_MS", "120000")),
         max_crops=int(os.environ.get("RUNNER_MAX_CROPS", "300")),
+        slow_mo_ms=max(0, int(os.environ.get("RUNNER_SLOW_MO_MS", "0") or 0)),
     )

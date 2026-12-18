@@ -6,9 +6,11 @@ interface UrlBarProps {
   onStart: (url: string) => void
   /** Error from the backend (e.g. 422 invalid_url), shown under the field. */
   serverError?: string | null
+  /** Shown when a session is open: start over with a new, empty session. */
+  onNewSession?: () => void
 }
 
-export function UrlBar({ busy, onStart, serverError }: UrlBarProps) {
+export function UrlBar({ busy, onStart, serverError, onNewSession }: UrlBarProps) {
   const [value, setValue] = useState('')
   const [message, setMessage] = useState<string | null>(null)
 
@@ -41,6 +43,17 @@ export function UrlBar({ busy, onStart, serverError }: UrlBarProps) {
       <button type="submit" className="btn btn-primary" disabled={busy}>
         {busy ? 'Inspecting…' : 'Start inspection'}
       </button>
+      {onNewSession && (
+        <button
+          type="button"
+          className="btn"
+          disabled={busy}
+          onClick={onNewSession}
+          title="Start over with an empty session; the current one stays stored"
+        >
+          New session
+        </button>
+      )}
       {shown && (
         <p id="target-url-error" className="field-error" role="alert">
           {shown}

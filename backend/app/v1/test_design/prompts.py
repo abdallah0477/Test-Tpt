@@ -24,7 +24,8 @@ select need a `value`; press needs a key name such as Enter or Tab; goto's `valu
 - `expected`: what must be true after the steps, at least one per case. `check` is one of visible, hidden, \
 enabled, disabled, checked, unchecked, text_contains, value_equals, attribute_equals, url_contains. Use \
 `finding_id` when the result is an element in the findings data; when it is something not in the data (an \
-error message, a success notice), leave `finding_id` null and say what it is in `description`. \
+error message, a success notice), leave `finding_id` null and say what it is in `description`. A check on the \
+page address (a URL or a file name such as page.html) is url_contains, never text_contains. \
 attribute_equals needs `attribute` and `value`; url_contains has no finding_id. \
 Never use text_contains on an input, textarea or select (use value_equals or visible), and never let a \
 precondition check the value a later step fills or selects into the same field (check visible instead).
@@ -34,8 +35,14 @@ exists. Never invent finding_ids. Use the tester's answers in the history data a
 
 PAGES_INSTRUCTIONS = """
 The Findings come from several pages of one workflow: `page` in each finding, and the pages data, say which. \
-The test starts on page 1. Steps run in order, so act on a later page only after the steps that lead to it. \
-A precondition with a check can only check an element of page 1."""
+EVERY case starts on page 1, so every case that uses page n (n > 1) first repeats the steps on pages 1 to n-1 \
+that lead to it (for example fill the login form and click its button), even when another case already has them. \
+Steps run in order. Expected results are checked after the last step, on the page that step leads to: an element \
+of an earlier page is gone by then unless the steps go back to it. For example, after a step that logs out, \
+check the page logging out leads to (its button, or the address with url_contains), never the welcome text or \
+the log-out link of the page that was left; after a step that signs in, check the page it opens, not the login \
+form. A precondition with a check can only check an \
+element of page 1."""
 
 
 def _pages(scope: LoopScope) -> dict:
@@ -107,7 +114,7 @@ def plan_clarification_parts(
                 "attribute": item.item.attribute,
                 "value": item.item.value,
                 "finding_id": scope.model_id(target) if target else None,
-            }
+            },
         },
     )
 
@@ -135,9 +142,10 @@ def plan_clarification_check(item: plan.OpenAssumption, scope: LoopScope):
 REVISION_INSTRUCTIONS = """One test case was run and the tester commented on the result. Propose a revised version \
 of that ONE case, as the only entry of `cases`, using ONLY the Findings in the findings data. The data holds the \
 case (current_case), what happened when it ran (test_result; its step and expected result numbers count from 1) and \
-the tester's comments (tester_feedback, oldest first).
+the tester's comments (tester_feedback: latest_request is what to do now; earlier_comments, oldest first, were \
+given on earlier proposals and are context only).
 
-First judge the failure from the tester's comments. When they say something in the TEST is wrong (a username, \
+First judge the failure from latest_request. When they say something in the TEST is wrong (a username, \
 password or other value, an element, a step, an expected text), the test is at fault: set `application_fault` to \
 false and `fault_reason` to null, and make that change. A value the website accepts that differs from the one in \
 current_case is a mistake in the test, not in the website. Only when the comments say the WEBSITE itself is broken \
@@ -145,7 +153,10 @@ current_case is a mistake in the test, not in the website. Only when the comment
 in `fault_reason`, and copy the case unchanged.
 
 Rules for the revised case:
-- Start from current_case and copy everything the comments don't ask you to change, exactly as it is.
+- Start from current_case and copy everything latest_request doesn't ask you to change, exactly as it is. \
+When latest_request asks for a change, the revised case MUST differ from current_case in exactly that way.
+- Expected results are checked after the last step: add a check only for what is true at that moment. A check on \
+the page address (a URL or a file name such as page.html) uses url_contains with no finding_id, never text_contains.
 - Keep every precondition and every expected result: never remove one, never change its `finding_id`, `check` or \
 `attribute`, and never empty its `value`. You may change a `value` or a `description`, change steps, and add \
 preconditions or expected results.
@@ -222,6 +233,6 @@ def revision_parts(
             **(_pages(scope) if scope.more else {}),
             "current_case": _case_data(case, scope),
             "test_result": {k: v for k, v in outcome.items() if v is not None},
-            "tester_feedback": feedback,
+            "tester_feedback": {"latest_request": feedback[-1], "earlier_comments": feedback[:-1]},
         },
     )

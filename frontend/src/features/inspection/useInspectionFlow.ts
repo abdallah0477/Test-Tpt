@@ -103,6 +103,14 @@ export function useInspectionFlow() {
         onError: (e) => setActionError(errorMessage(e)),
       })
     },
+    /** Forget the current session (it stays stored): the next Start inspection creates a new one. */
+    newSession: () => {
+      setJob(null)
+      setOpenedId(null)
+      setCurrentJobId(null)
+      setActionError(null)
+      setSessionId(null)
+    },
     reinspect: () => {
       if (sessionId === null) return
       reinspect.mutate(sessionId, { onSuccess: follow, onError: (e) => setActionError(errorMessage(e)) })

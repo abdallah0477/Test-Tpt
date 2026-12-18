@@ -35,4 +35,13 @@ describe('UrlBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start inspection' }))
     expect(onStart).toHaveBeenCalledWith('https://example.com')
   })
+
+  it('offers New session only when a session is open', () => {
+    const onNewSession = vi.fn()
+    const { rerender } = render(<UrlBar busy={false} onStart={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'New session' })).toBeNull()
+    rerender(<UrlBar busy={false} onStart={vi.fn()} onNewSession={onNewSession} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onNewSession).toHaveBeenCalledOnce()
+  })
 })

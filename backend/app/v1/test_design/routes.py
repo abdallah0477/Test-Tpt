@@ -589,7 +589,7 @@ async def revise_case(tp_id: str, body: ReviseRequest) -> PlanJob:
             scope,
             session_id=stored.session_id,
             mode="plan_revision",
-            check=revise.check_revision(case, scope),
+            check=revise.check_revision(case, scope, stored.content.cases),
             response_id=job.job_id,
             progress=job.progress,
         )
@@ -601,7 +601,9 @@ async def revise_case(tp_id: str, body: ReviseRequest) -> PlanJob:
                 "No revision was proposed: every draft removed or weakened a check or broke the plan's rules.",
                 {"response_id": response.response_id, "errors": response.validation.errors},
             )
-        proposed, changes, _ = revise.merge(case, plan.to_case(draft.cases[0], case.tc_id, scope))
+        proposed, changes, _ = revise.merge(
+            case, plan.to_case(plan.settled(draft.cases, scope, stored.content.cases)[0], case.tc_id, scope)
+        )
         warning = None
         if draft.application_fault:
             reason = (draft.fault_reason or "").strip()[:300]

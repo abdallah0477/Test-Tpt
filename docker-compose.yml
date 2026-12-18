@@ -51,6 +51,7 @@ services:
     environment:
       EXCHANGE_DIR: /exchange
       RUNNER_HEADLESS: "false"
+      RUNNER_SLOW_MO_MS: ${RUNNER_SLOW_MO_MS:-800}   # slow test actions so fills/clicks are visible in the live view
       JOB_TIMEOUT_MS: "120000"
       HOME: /tmp/home
     ports:

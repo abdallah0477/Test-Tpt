@@ -19,6 +19,7 @@
 import re
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urldefrag, urljoin
 
 from contracts import (
     Basis,
@@ -214,6 +215,30 @@ LATER_PAGE_PRECONDITION = (
     "a precondition is checked on the start page (page 1); check an element of page 1 or describe it in words"
 )
 
+_ADDRESS = re.compile(r"^(https?://|/)\S*$|^\S*\.(html?|php|aspx?|jsp)([?#/]\S*)?$", re.IGNORECASE)
+
+
+def looks_like_address(value: str | None) -> bool:
+    """A page address or file name such as success.html, /account or https://..., not text shown on the page."""
+    return bool(value) and bool(_ADDRESS.match(value.strip()))
+
+
+def address_problem(check: CheckKind | None, value: str | None) -> str | None:
+    if check is CheckKind.text_contains and looks_like_address(value):
+        return f"{value!r} is a page address, not text shown on the page: use url_contains with no finding_id"
+    return None
+
+
+def unreachable_page(page: int, earlier_pages: set[int]) -> str | None:
+    """Every test starts on page 1; page n is only reached by a step on page n-1 (Story 6.7)."""
+    if page <= 1 or page in earlier_pages or page - 1 in earlier_pages:
+        return None
+    return (
+        f"this is on page {page}, but the test starts on page 1 and no earlier step acts on page {page - 1}: "
+        f"first add the steps on page {page - 1} that lead to page {page} (for example fill the form and click "
+        "its button)"
+    )
+
 
 def _page_url(inspection: Inspection) -> str:
     return inspection.final_url or inspection.requested_url
@@ -260,7 +285,8 @@ def to_case(draft: DraftCase, tc_id: str, scope: LoopScope) -> TestCase:
 
 def build_content(draft: PlanDraft, scope: LoopScope, goal: str | None) -> TestPlanContent:
     """Plan content from a validated draft: tc_1, tc_2, ... in order, basis set by code."""
-    cases = [to_case(c, f"tc_{i}", scope) for i, c in enumerate(draft.cases, start=1)]
+    drafts = settled(draft.cases, scope)
+    cases = [to_case(c, f"tc_{i}", scope) for i, c in enumerate(drafts, start=1)]
     return TestPlanContent(
         inspection_id=scope.inspection.inspection_id,
         more_inspection_ids=[p.inspection.inspection_id for p in scope.more],
@@ -303,11 +329,23 @@ def case_problems(case: DraftCase, scope: LoopScope) -> list[str]:
         finding = target(f"steps[{i}]", step.finding_id)
         if finding is not None and (problem := action_problem(step.action, finding)):
             problems.append(f"steps[{i}]: {problem}")
+    if page_of and not any(s.action is StepAction.goto for s in case.steps):
+        acted: set[int] = set()
+        for i, step in enumerate(case.steps):
+            page = page_of.get(step.finding_id, 1) if step.finding_id else 1
+            if step.finding_id in in_scope and (problem := unreachable_page(page, acted)):
+                problems.append(f"steps[{i}]: {problem}")
+            acted.add(page)
+        for i, item in enumerate(case.expected):
+            if item.finding_id in in_scope and (problem := unreachable_page(page_of.get(item.finding_id, 1), acted)):
+                problems.append(f"expected[{i}]: {problem}")
     draft_steps = [(s.action, s.finding_id, s.value) for s in case.steps]
     for name, items in (("preconditions", case.preconditions), ("expected", case.expected)):
         for i, item in enumerate(items):
             if item.check is None:  # free-text precondition; its finding_id is dropped in to_case
                 continue
+            if problem := address_problem(item.check, item.value):
+                problems.append(f"{name}[{i}]: {problem}")
             finding = target(f"{name}[{i}]", item.finding_id)
             if name == "preconditions" and finding is not None and page_of.get(item.finding_id, 1) > 1:
                 problems.append(f"{name}[{i}]: {LATER_PAGE_PRECONDITION}")
@@ -325,12 +363,143 @@ def case_problems(case: DraftCase, scope: LoopScope) -> list[str]:
     return problems
 
 
+_LEAVING_ACTIONS = (StepAction.click, StepAction.press)
+_STATIC_CHECKS = (CheckKind.visible, CheckKind.hidden, CheckKind.enabled, CheckKind.disabled)
+
+
+_HREF = re.compile(r'^a\[href="([^"]+)"\]$')
+
+
+def _hrefs(finding: Finding) -> list[str]:
+    """The link's href, as the extractor's css candidate a[href="..."] records it."""
+    if finding.tag != "a":
+        return []
+    return [m.group(1) for loc in finding.locators if (m := _HREF.match(str(loc.args.get("selector", ""))))]
+
+
+def _same_page(url: str) -> str:
+    """A URL without its query and fragment, to compare pages."""
+    return urldefrag(url)[0].split("?", 1)[0].rstrip("/")
+
+
+@dataclass(frozen=True)
+class Navigation:
+    """What a multi-page draft shows about its pages: each model id's page, each page's URL, and where a click
+    (or key press) leads, learnt from the draft itself (a case whose next step acts on another page). Empty for
+    a one-page plan, whose rules don't change."""
+
+    page_of: dict[str, int]
+    urls: dict[int, str]
+    moves: dict[str, int]
+
+    @classmethod
+    def of(cls, cases: list[DraftCase], scope: LoopScope, stored: list[TestCase] = ()) -> "Navigation":
+        page_of = scope.page_numbers()
+        urls = {n: p.inspection.final_url or p.inspection.requested_url for n, p in enumerate(scope.pages, start=1)}
+        moves: dict[str, int] = {}
+        if page_of:  # a link whose href is one of the plan's pages (from its own css locator candidate)
+            by_url = {_same_page(url): n for n, url in urls.items()}
+            for model_id, finding in scope.in_scope().items():
+                base = urls.get(page_of.get(model_id, 1), "")
+                for href in _hrefs(finding):
+                    if (n := by_url.get(_same_page(urljoin(base, href)))) is not None:
+                        moves[model_id] = n
+        runs = [[(s.action, s.finding_id) for s in c.steps] for c in cases]
+        runs += [[(s.action, scope.model_id(s.target) if s.target else None) for s in c.steps] for c in stored]
+        for steps in runs if page_of else []:
+            for (action, finding_id), (_, after) in zip(steps, steps[1:], strict=False):
+                if action not in _LEAVING_ACTIONS or not finding_id or not after:
+                    continue
+                here, there = page_of.get(finding_id, 1), page_of.get(after, 1)
+                if here != there:
+                    moves.setdefault(finding_id, there)
+        return cls(page_of, urls if page_of else {}, moves)
+
+    def page(self, finding_id: str) -> int:
+        return self.page_of.get(finding_id, 1)
+
+    def end(self, case: DraftCase) -> tuple[int, str] | None:
+        """(the page the case ends on, why it is known), when the draft shows it."""
+        if not self.page_of or not case.steps:
+            return None
+        last = case.steps[-1]
+        if last.finding_id in self.moves:
+            return self.moves[last.finding_id], f"the last step ({last.action.value} {last.finding_id}) leads to"
+        for item in case.expected:
+            if item.check is CheckKind.url_contains and item.value:
+                pages = [n for n, url in self.urls.items() if item.value.strip() in url]
+                if len(pages) == 1:
+                    return pages[0], f"the address check {item.value!r} says the test ends on"
+        return None
+
+    def movable(self, case: DraftCase, item: DraftCheck, now: int) -> bool:
+        """A static check of a page-1 element no step touches: as true before the first step."""
+        return (
+            now != 1
+            and item.finding_id is not None
+            and self.page(item.finding_id) == 1
+            and item.finding_id not in {s.finding_id for s in case.steps}
+            and item.check in _STATIC_CHECKS
+        )
+
+
+def left_page_problems(case: DraftCase, nav: Navigation) -> list[str]:
+    """Expected results are checked after the last step: elements of a page the test has left are gone."""
+    if (end := nav.end(case)) is None:
+        return []
+    now, why = end
+    problems = []
+    for i, item in enumerate(case.expected):
+        if not item.finding_id or nav.page(item.finding_id) == now:
+            continue
+        fix = (
+            f"it is true before the first step, so move it to `preconditions`, and check page {now} in `expected` "
+            "(an element, text on it, or the address with url_contains)"
+            if nav.movable(case, item, now)
+            else f"check an element of page {now}, text on it, or the address with url_contains"
+        )
+        problems.append(
+            f"expected[{i}]: {why} page {now}, so this element of page {nav.page(item.finding_id)} is gone when "
+            f"expected results are checked: {fix}"
+        )
+    return problems
+
+
+def settle(case: DraftCase, nav: Navigation) -> DraftCase:
+    """Move an expected result the end page makes uncheckable to the preconditions, when that is the same test
+    (Navigation.movable). Kept when it is the case's only expected result: left_page_problems reports it."""
+    if (end := nav.end(case)) is None:
+        return case
+    now = end[0]
+    keep = [e for e in case.expected if not nav.movable(case, e, now)]
+    moved = [e for e in case.expected if nav.movable(case, e, now)]
+    if not moved or not keep:
+        return case
+    before = [
+        DraftPrecondition(
+            description=e.description, finding_id=e.finding_id, check=e.check, attribute=e.attribute, value=e.value
+        )
+        for e in moved
+    ]
+    return case.model_copy(update={"preconditions": [*case.preconditions, *before], "expected": keep})
+
+
+def settled(cases: list[DraftCase], scope: LoopScope, stored: list[TestCase] = ()) -> list[DraftCase]:
+    nav = Navigation.of(cases, scope, stored)
+    return [settle(c, nav) for c in cases]
+
+
 def check_draft(scope: LoopScope):
     """The `check` hook for agent_loop.run: problems per case, so only failing cases are retried or withheld."""
 
     def check(output: PlanDraft) -> list[tuple[str | None, int | None, str]]:
         # an empty `cases` list is already reported by the loop ("the answer contains no claims")
-        return [("cases", i, problem) for i, case in enumerate(output.cases) for problem in case_problems(case, scope)]
+        nav = Navigation.of(output.cases, scope)
+        return [
+            ("cases", i, problem)
+            for i, case in enumerate(settle(c, nav) for c in output.cases)
+            for problem in case_problems(case, scope) + left_page_problems(case, nav)
+        ]
 
     return check
 
@@ -376,7 +545,11 @@ def _resolve_target(findings: Findings, ref: FindingRef | None) -> tuple[Finding
 
 
 def recomputed_basis(
-    client_basis: Basis, check: CheckKind | None, finding: Finding | None, attribute: str | None, value: str | None,
+    client_basis: Basis,
+    check: CheckKind | None,
+    finding: Finding | None,
+    attribute: str | None,
+    value: str | None,
     page_url: str,
 ) -> Basis:
     """`observed` is proof, never a claim: holds_now() proving true wins over whatever the client sent;

@@ -253,6 +253,8 @@ def _run_case(
     command += ["--browser", "chromium", "--output", str(work / "output")]
     if not settings.headless:
         command.append("--headed")
+    if settings.slow_mo_ms:
+        command += ["--slowmo", str(settings.slow_mo_ms)]
 
     # Output of a failing test can quote anything the browser holds, so with a login none is kept.
     log_path = work / "pytest.log" if login is None else Path(os.devnull)

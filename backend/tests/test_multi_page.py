@@ -167,6 +167,130 @@ def test_targets_outside_a_pages_scope_and_later_page_preconditions_are_retried(
     assert "f_1003 is not in the Scope" in first and "start page" in second
 
 
+def test_a_later_page_needs_the_steps_that_lead_to_it(client, fake):
+    """Every test starts on page 1: acting on page 2 first, or checking page 2 with no step on page 1, is retried."""
+    s = two_page_session(client)
+    page2_first = two_page_case(steps=[{"action": "click", "finding_id": "f_1002"}])
+    no_step_on_page1 = two_page_case(steps=[{"action": "click", "finding_id": "f_1001"}])
+    good = two_page_case(
+        steps=[{"action": "click", "finding_id": "f_002"}, {"action": "click", "finding_id": "f_1002"}]
+    )
+    fake.contents = [answer(page2_first), answer(no_step_on_page1), answer(good)]
+    done = run_plan(client, s.id)[-1]
+    assert done.event == "job_done", done
+    first, second = fake.messages[1][-1]["content"], fake.messages[2][-1]["content"]
+    assert "steps[0]" in first and "test starts on page 1" in first and "page 1 that lead to page 2" in first
+    assert "steps[0]" in second and "test starts on page 1" in second
+
+
+def test_an_element_of_the_page_a_step_left_is_not_checked_after_it(client, fake):
+    """One case shows that clicking f_002 opens page 2; another that ends with that click can't check page 1."""
+    s = two_page_session(client)
+    leads = two_page_case(
+        steps=[{"action": "click", "finding_id": "f_002"}, {"action": "click", "finding_id": "f_1002"}]
+    )
+    on_page1 = {"description": "the form", "finding_id": "f_001", "check": "visible"}
+    stays = two_page_case(title="Sign in", steps=[{"action": "click", "finding_id": "f_002"}], expected=[on_page1])
+    moved = two_page_case(title="Sign in", steps=[{"action": "click", "finding_id": "f_002"}])
+    fake.contents = [answer(leads, stays), answer(leads, moved)]
+    done = run_plan(client, s.id)[-1]
+    assert done.event == "job_done", done
+    retry = fake.messages[1][-1]["content"]
+    assert "the last step (click f_002) leads to page 2" in retry and "element of page 1 is gone" in retry
+
+
+def test_a_start_page_check_after_leaving_it_becomes_a_precondition(client, fake):
+    """'The help link is visible' after signing in is the same test checked before the first step."""
+    s = two_page_session(client)
+    on_page1 = {"description": "the help link is offered", "finding_id": "f_001", "check": "visible"}
+    on_page2 = {"description": "the button", "finding_id": "f_1002", "check": "visible"}
+    leads = two_page_case(
+        steps=[{"action": "click", "finding_id": "f_002"}, {"action": "click", "finding_id": "f_1002"}]
+    )
+    signs_in = two_page_case(
+        title="Sign in", steps=[{"action": "click", "finding_id": "f_002"}], expected=[on_page1, on_page2]
+    )
+    fake.contents = [answer(leads, signs_in)]
+    done = run_plan(client, s.id)[-1]
+    assert done.event == "job_done", done
+    assert len(fake.messages) == 1  # no retry
+    case = plan_of(client, done.data.result_id)["content"]["cases"][1]
+    assert [(p["target"], p["check"]) for p in case["preconditions"]] == [(p1("f_001"), "visible")]
+    assert [e["target"] for e in case["expected"]] == [p2("f_002")]
+
+
+def test_an_address_check_tells_which_page_the_test_ends_on(client, fake):
+    """Ending on /login (page 1) by the case's own address check, page 2's elements are gone."""
+    s = two_page_session(client)
+    steps = [{"action": "click", "finding_id": "f_002"}, {"action": "click", "finding_id": "f_1002"}]
+    back = {"description": "back on the login page", "finding_id": None, "check": "url_contains", "value": "/login"}
+    stale = {"description": "the page 2 link", "finding_id": "f_1001", "check": "visible"}
+    fake.contents = [
+        answer(two_page_case(steps=steps, expected=[back, stale])),
+        answer(two_page_case(steps=steps, expected=[back])),
+    ]
+    done = run_plan(client, s.id)[-1]
+    assert done.event == "job_done", done
+    assert "the address check '/login' says the test ends on page 1" in fake.messages[1][-1]["content"]
+
+
+def test_a_link_to_a_plan_page_tells_where_clicking_it_ends(client, fake):
+    """Page 2's "Log out" link has href "login" (page 1): after clicking it, page 2's link is gone."""
+    s = Ses(client)
+    store_page(s.id, PAGE1, PAGE_URL)
+    selector = 'a[href="login"]'
+    link = {
+        "finding_id": "f_004", "tag": "a", "role": "link", "accessible_name": "Log out", "visibility": "visible",
+        "fingerprint": {"tag": "a", "role": "link", "accessible_name": "Log out"},
+        "locators": [{"strategy": "css", "args": {"selector": selector}, "expr": f"page.locator('{selector}')",
+                      "match_count": 1, "rank": 1, "reliability": "Medium"}],
+    }  # fmt: skip
+    findings = sample_inspection(PAGE2, s.id).findings
+    store_page(s.id, PAGE2, SECOND_URL, findings=[*findings, type(findings[0]).model_validate(link)])
+    s.put("goal", {"text": GOAL})
+    s.post("pages", {"inspection_id": PAGE1, "refs": [p1("f_001"), p1("f_002")]})
+    s.post("pages", {"inspection_id": PAGE2, "refs": [p2("f_001"), p2("f_004")]})
+    steps = [{"action": "click", "finding_id": "f_002"}, {"action": "click", "finding_id": "f_1004"}]
+    stale = {"description": "the link", "finding_id": "f_1004", "check": "visible"}
+    back = {"description": "the form", "finding_id": "f_001", "check": "visible"}
+    fake.contents = [
+        answer(two_page_case(refs=["f_002", "f_1004"], steps=steps, expected=[stale])),
+        answer(two_page_case(refs=["f_002", "f_1004"], steps=steps, expected=[back])),
+    ]
+    done = run_plan(client, s.id)[-1]
+    assert done.event == "job_done", done
+    assert "the last step (click f_1004) leads to page 1" in fake.messages[1][-1]["content"]
+
+
+def test_a_stored_plan_tells_a_revision_where_a_step_leads(client, fake):
+    from contracts import Inspection
+
+    from app.utils.agent_loop import LoopScope
+    from app.v1.test_design.plan import Navigation
+
+    _, tp_id = plan_two_pages(client, fake)  # click f_002 (page 1), then act on page 2
+    content = TestPlanContent.model_validate(plan_of(client, tp_id)["content"])
+    first, second = (
+        Inspection.model_validate(store.read_json(f"inspections/{i}/inspection.json")) for i in (PAGE1, PAGE2)
+    )
+    scope = LoopScope(first, refs=[fref("f_002", PAGE1)], more=[LoopScope(second, refs=[fref("f_002", PAGE2)])])
+    assert Navigation.of([], scope, content.cases).moves == {"f_002": 2}
+
+
+def test_an_address_is_checked_with_url_contains(client, fake):
+    s = two_page_session(client)
+    by_text = {"description": "the account page", "finding_id": None, "check": "text_contains", "value": "account.html"}
+    by_url = {**by_text, "check": "url_contains"}
+    steps = [{"action": "click", "finding_id": "f_002"}]
+    fake.contents = [
+        answer(two_page_case(steps=steps, expected=[by_text])),
+        answer(two_page_case(steps=steps, expected=[by_url])),
+    ]
+    done = run_plan(client, s.id)[-1]
+    assert done.event == "job_done", done
+    assert "'account.html' is a page address" in fake.messages[1][-1]["content"]
+
+
 def test_edit_checks_each_finding_against_its_own_page(client, fake):
     _, tp_id = plan_two_pages(client, fake)
     case = plan_of(client, tp_id)["content"]["cases"][0]
@@ -269,8 +393,14 @@ def test_one_page_plan_keeps_its_stored_shape_and_hash(client, fake):
                 "preconditions": [],
                 "steps": [{"action": "click", "target": p1("f_001"), "value": None}],
                 "expected": [
-                    {"target": p1("f_001"), "description": None, "check": "visible", "attribute": None,
-                     "value": None, "basis": "observed"}
+                    {
+                        "target": p1("f_001"),
+                        "description": None,
+                        "check": "visible",
+                        "attribute": None,
+                        "value": None,
+                        "basis": "observed",
+                    }
                 ],  # fmt: skip
             }
         ],

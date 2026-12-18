@@ -94,7 +94,10 @@ export function ProposalView({ proposal }: { proposal: PlanProposal }) {
           {proposal.base_version} was revised.
         </p>
       )}
-      {changes.length === 0 && <p className="muted">This revision changes nothing.</p>}
+      {changes.length === 0 && <p className="muted">
+          This revision changes nothing. The test may already do what you asked; if not, write the change as one
+          precise instruction, such as “Add an expected result: …”.
+        </p>}
       <div className="proposal-columns">
         <CaseColumn title="Current" testCase={proposal.previous} changes={changes} side="previous_index" />
         <CaseColumn title="Proposed" testCase={proposal.case} changes={changes} side="index" />

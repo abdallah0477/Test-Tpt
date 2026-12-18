@@ -239,6 +239,25 @@ def test_a_retry_that_keeps_the_check_is_stored_and_replaces_the_open_one(client
     assert code_of(accept(client, tp_id, first["response_id"])) == "proposal_not_found"
 
 
+def test_a_revision_that_changes_nothing_is_retried_and_only_the_latest_comment_is_the_request(client, fake, setup):  # noqa: F811
+    _, tp_id, run_id = setup
+    comment(client, run_id, "an older comment")
+    comment(client, run_id)
+    fake.contents = [draft(), draft(expected=CHANGED)]
+    assert revised(client, tp_id, run_id)["event"] == "job_done"
+    assert "identical to current_case" in fake.messages[1][-1]["content"]
+    # asked once: a second unchanged answer is kept and shown as "changes nothing"
+    comment(client, run_id, "check that the email is filled")
+    fake.contents = [draft(), draft()]
+    assert revised(client, tp_id, run_id)["event"] == "job_done"
+    (proposal,) = proposals(client, tp_id)
+    assert proposal["changes"] == [] and len(fake.messages) == 4
+    feedback = json.loads(
+        fake.messages[0][1]["content"].split('<data name="tester_feedback">\n')[1].split("\n</data>")[0]
+    )
+    assert feedback == {"latest_request": "the message says Wrong password", "earlier_comments": ["an older comment"]}
+
+
 def test_nothing_is_revised_without_feedback(client, fake, setup):  # noqa: F811
     s, tp_id, run_id = setup
     response = ask(client, tp_id, run_id)
